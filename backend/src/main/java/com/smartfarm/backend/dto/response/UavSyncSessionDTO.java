@@ -48,6 +48,7 @@ public class UavSyncSessionDTO {
         private Double humidity;
         private Double soilMoisture;
         private Double light;
+        private Double ph;
         private String status;
         private Long timestamp;
     }

@@ -5,5 +5,5 @@ public enum SensorType {
     HUMIDITY,
     SOIL_MOISTURE,
     LIGHT,
-    CO2
+    PH
 }

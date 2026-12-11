@@ -22,6 +22,11 @@ public class LatestSensorTelemetryResponse {
     private Double batteryLevel;
     private String dataStatus;
     private LocalDateTime lastUpdated;
+    private Double temperature;
+    private Double humidity;
+    private Double soilMoisture;
+    private Double light;
+    private Double ph;
 
     public LatestSensorTelemetryResponse() {}
 
@@ -94,4 +99,19 @@ public class LatestSensorTelemetryResponse {
 
     public LocalDateTime getLastUpdated() { return lastUpdated; }
     public void setLastUpdated(LocalDateTime lastUpdated) { this.lastUpdated = lastUpdated; }
+
+    public Double getTemperature() { return temperature; }
+    public void setTemperature(Double temperature) { this.temperature = temperature; }
+
+    public Double getHumidity() { return humidity; }
+    public void setHumidity(Double humidity) { this.humidity = humidity; }
+
+    public Double getSoilMoisture() { return soilMoisture; }
+    public void setSoilMoisture(Double soilMoisture) { this.soilMoisture = soilMoisture; }
+
+    public Double getLight() { return light; }
+    public void setLight(Double light) { this.light = light; }
+
+    public Double getPh() { return ph; }
+    public void setPh(Double ph) { this.ph = ph; }
 }
