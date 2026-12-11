@@ -3,17 +3,29 @@ package com.smartfarm.backend.config;
 import com.smartfarm.backend.entity.*;
 import com.smartfarm.backend.repository.*;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.Statement;
+
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * Khởi tạo danh mục hạ tầng nền tảng cho hệ thống Smart Farm.
+ * Chỉ khởi tạo tài khoản phân quyền, phân khu canh tác, cấu hình ngưỡng an toàn và danh bạ thiết bị đã đăng ký.
+ * Tuyệt đối không sinh dữ liệu đo (SensorData) giả lập; mọi thiết bị khởi đầu ở trạng thái ngoại tuyến
+ * cho đến khi nhận tín hiệu thực tế từ cảm biến IoT hoặc Gateway UAV.
+ */
 @Component
 public class DataInitializer implements CommandLineRunner {
 
@@ -25,10 +37,15 @@ public class DataInitializer implements CommandLineRunner {
     private final ZoneRepository zoneRepository;
     private final SensorRepository sensorRepository;
     private final SensorDataRepository sensorDataRepository;
+    private final AlertRepository alertRepository;
+    private final ThresholdRepository thresholdRepository;
     private final PasswordEncoder passwordEncoder;
     private final UavRepository uavRepository;
     private final GatewayRepository gatewayRepository;
     private final MissionRepository missionRepository;
+
+    @Autowired(required = false)
+    private DataSource dataSource;
 
     public DataInitializer(RoleRepository roleRepository,
                            UserRepository userRepository,
@@ -36,6 +53,8 @@ public class DataInitializer implements CommandLineRunner {
                            ZoneRepository zoneRepository,
                            SensorRepository sensorRepository,
                            SensorDataRepository sensorDataRepository,
+                           AlertRepository alertRepository,
+                           ThresholdRepository thresholdRepository,
                            PasswordEncoder passwordEncoder,
                            UavRepository uavRepository,
                            GatewayRepository gatewayRepository,
@@ -46,6 +65,8 @@ public class DataInitializer implements CommandLineRunner {
         this.zoneRepository = zoneRepository;
         this.sensorRepository = sensorRepository;
         this.sensorDataRepository = sensorDataRepository;
+        this.alertRepository = alertRepository;
+        this.thresholdRepository = thresholdRepository;
         this.passwordEncoder = passwordEncoder;
         this.uavRepository = uavRepository;
         this.gatewayRepository = gatewayRepository;
@@ -53,171 +74,422 @@ public class DataInitializer implements CommandLineRunner {
     }
 
     @Override
+    @Transactional
     public void run(String... args) {
-        log.info("Khởi tạo dữ liệu mẫu cho hệ thống Smart Farm...");
+        log.info("Kiểm tra và khởi tạo danh mục hạ tầng Smart Farm...");
+        purgeLegacyUnsupportedSensorTypes();
+        purgeStaleHeartbeatSyncLogs();
 
-        // 1. Khởi tạo Roles
+        // 1. Khởi tạo Roles chuẩn theo đề tài (ROLE_ADMIN, ROLE_OPERATOR, ROLE_FARMER, ROLE_DEV)
         Arrays.stream(RoleName.values()).forEach(roleName -> {
             if (roleRepository.findByName(roleName).isEmpty()) {
                 roleRepository.save(new Role(roleName));
-                log.info("Đã tạo Role mặc định: {}", roleName);
             }
         });
 
         Role adminRole = roleRepository.findByName(RoleName.ROLE_ADMIN).orElse(null);
+        Role operatorRole = roleRepository.findByName(RoleName.ROLE_OPERATOR).orElse(null);
         Role farmerRole = roleRepository.findByName(RoleName.ROLE_FARMER).orElse(null);
 
-        // 2. Khởi tạo tài khoản Admin mặc định (admin / admin123)
-        User adminUser = null;
-        if (!userRepository.existsByUsername("admin")) {
-            User admin = new User(
-                    "admin",
-                    "admin@smartfarm.com",
-                    passwordEncoder.encode("admin123"),
-                    "Quản Trị Viên Hệ Thống"
-            );
-            Set<Role> roles = new HashSet<>();
-            if (adminRole != null) roles.add(adminRole);
-            admin.setRoles(roles);
-            adminUser = userRepository.save(admin);
-            log.info("Đã tạo tài khoản Admin: username=admin, password=admin123");
-        } else {
-            adminUser = userRepository.findByUsername("admin").orElse(null);
-        }
+        // 2. Tài khoản Quản trị viên nông trại (Farm Administrator)
+        User adminUser = ensureAccount("admin", "admin@smartfarm.com", "admin123",
+                "Quản Trị Viên Nông Trại", adminRole);
 
-        // 3. Khởi tạo tài khoản Farmer mặc định (farmer / farmer123)
-        User farmerUser = null;
-        if (!userRepository.existsByUsername("farmer")) {
-            User farmer = new User(
-                    "farmer",
-                    "farmer@smartfarm.com",
-                    passwordEncoder.encode("farmer123"),
-                    "Chủ Trang Trại Nguyễn Văn A"
-            );
-            Set<Role> roles = new HashSet<>();
-            if (farmerRole != null) roles.add(farmerRole);
-            farmer.setRoles(roles);
-            farmerUser = userRepository.save(farmer);
-            log.info("Đã tạo tài khoản Farmer: username=farmer, password=farmer123");
-        } else {
-            farmerUser = userRepository.findByUsername("farmer").orElse(null);
-        }
+        // 3. Tài khoản Người trực trạm / Vận hành UAV tại 3 khu vực nông trại
+        ensureAccount("operator", "operator@smartfarm.com", "operator123",
+                "Kỹ Thuật Viên Trực Trạm Khu 1 (Đà Lạt)", operatorRole);
+        ensureAccount("operator2", "operator2@smartfarm.com", "operator123",
+                "Kỹ Thuật Viên Trực Trạm Khu 2 (Đồng Nai)", operatorRole);
+        ensureAccount("operator3", "operator3@smartfarm.com", "operator123",
+                "Kỹ Thuật Viên Trực Trạm Khu 3 (Sơn La)", operatorRole);
 
-        // 4. Khởi tạo Trang trại & Khu vực mẫu
+        // 4. Tài khoản Chủ trang trại
+        User farmerUser = ensureAccount("farmer", "farmer@smartfarm.com", "farmer123",
+                "Chủ Trang Trại Nguyễn Văn A", farmerRole);
+
+        // 5. Khởi tạo Trang trại & 3 Phân khu canh tác
         List<Zone> zones = zoneRepository.findAll();
         if (farmRepository.count() == 0 && (farmerUser != null || adminUser != null)) {
             User owner = farmerUser != null ? farmerUser : adminUser;
-
             Farm farm = new Farm(
-                    "Trang Trại Công Nghệ Cao Đà Lạt",
-                    "Phường 7, TP. Đà Lạt, Lâm Đồng",
-                    50000.0,
+                    "Chuỗi Nông Trại Thông Minh 3 Miền",
+                    "Đà Lạt • Đồng Nai • Mộc Châu (Sơn La)",
+                    150000.0,
                     owner
             );
             Farm savedFarm = farmRepository.save(farm);
-            log.info("Đã tạo Trang trại mẫu: {}", savedFarm.getName());
 
-            Zone zone1 = new Zone("Khu Vực A - Dâu Tây Thủy Canh", "Dâu Tây Nhật Bản", savedFarm);
-            Zone zone2 = new Zone("Khu Vực B - Rau Xà Lách Thủy Canh", "Xà Lách Romaine", savedFarm);
-            Zone zone3 = new Zone("Khu Vực C - Cà Chua Bi", "Cà Chua Cherry", savedFarm);
+            Zone zone1 = new Zone("Khu Vực 1 - Đà Lạt (Lâm Đồng)", "Dâu Tây Nhật Bản", savedFarm);
+            zone1.setMinLat(11.9382); zone1.setMaxLat(11.9406);
+            zone1.setMinLng(108.4646); zone1.setMaxLng(108.4680);
+
+            Zone zone2 = new Zone("Khu Vực 2 - Đồng Nai (Đông Nam Bộ)", "Sầu Riêng & Bưởi Da Xanh", savedFarm);
+            zone2.setMinLat(10.9328); zone2.setMaxLat(10.9382);
+            zone2.setMinLng(107.2312); zone2.setMaxLng(107.2336);
+
+            Zone zone3 = new Zone("Khu Vực 3 - Sơn La (Mộc Châu)", "Chè Ô Long & Rau Ôn Đới", savedFarm);
+            zone3.setMinLat(20.8273); zone3.setMaxLat(20.8306);
+            zone3.setMinLng(104.6433); zone3.setMaxLng(104.6458);
 
             zones = zoneRepository.saveAll(Arrays.asList(zone1, zone2, zone3));
-            log.info("Đã tạo 3 Vùng canh tác mẫu (Zone A, B, C) cho trang trại");
+            log.info("Đã khởi tạo 3 Khu vực: Đà Lạt, Đồng Nai, Sơn La");
+        } else if (zones.size() >= 3) {
+            Zone z1 = zones.get(0);
+            Zone z2 = zones.get(1);
+            Zone z3 = zones.get(2);
+            boolean updated = false;
+            if (z1.getName() != null && (z1.getName().contains("Dâu Tây Thủy Canh") || !z3.getName().contains("Sơn La (Mộc Châu)"))) {
+                z1.setName("Khu Vực 1 - Đà Lạt (Lâm Đồng)");
+                z1.setCropType("Dâu Tây Nhật Bản");
+                z2.setName("Khu Vực 2 - Đồng Nai (Đông Nam Bộ)");
+                z2.setCropType("Sầu Riêng & Bưởi Da Xanh");
+                z3.setName("Khu Vực 3 - Sơn La (Mộc Châu)");
+                z3.setCropType("Chè Ô Long & Rau Ôn Đới");
+                updated = true;
+            }
+            if (z1.getMinLat() == null) {
+                z1.setMinLat(11.9382); z1.setMaxLat(11.9406);
+                z1.setMinLng(108.4646); z1.setMaxLng(108.4680);
+                updated = true;
+            }
+            if (z2.getMinLat() == null) {
+                z2.setMinLat(10.9328); z2.setMaxLat(10.9382);
+                z2.setMinLng(107.2312); z2.setMaxLng(107.2336);
+                updated = true;
+            }
+            if (z3.getMinLat() == null) {
+                z3.setMinLat(20.8273); z3.setMaxLat(20.8306);
+                z3.setMinLng(104.6433); z3.setMaxLng(104.6458);
+                updated = true;
+            }
+            if (updated) {
+                zones = zoneRepository.saveAll(Arrays.asList(z1, z2, z3));
+            }
         }
 
-        // 5. Khởi tạo Sensors và Telemetry mẫu (Sprint 3 - Task LTJ-11)
-        if (sensorRepository.count() == 0 && !zones.isEmpty()) {
+        // 6. Khởi tạo Ngưỡng cảnh báo an toàn mặc định cho đủ 5 chỉ số trên từng Zone (F09)
+        if (!zones.isEmpty()) {
+            Object[][] defaultThresholds = {
+                    { SensorType.TEMPERATURE,   10.0, 18.0, 32.0, 40.0 },
+                    { SensorType.HUMIDITY,      30.0, 50.0, 85.0, 95.0 },
+                    { SensorType.SOIL_MOISTURE, 20.0, 40.0, 80.0, 95.0 },
+                    { SensorType.LIGHT,          0.0, 200.0, 80000.0, 100000.0 },
+                    { SensorType.PH,             4.5, 5.5, 7.0, 8.0 }
+            };
+            List<Threshold> thresholdsToSave = new ArrayList<>();
+            for (Zone zone : zones) {
+                for (Object[] d : defaultThresholds) {
+                    SensorType type = (SensorType) d[0];
+                    if (thresholdRepository.findByZoneIdAndSensorType(zone.getId(), type).isEmpty()) {
+                        Threshold t = new Threshold(type, (Double) d[2], (Double) d[3], zone);
+                        t.setCriticalMin((Double) d[1]);
+                        t.setCriticalMax((Double) d[4]);
+                        t.setTimeoutSeconds(300);
+                        t.setBatteryLowThreshold(20.0);
+                        t.setEnabled(true);
+                        thresholdsToSave.add(t);
+                    }
+                }
+            }
+            if (!thresholdsToSave.isEmpty()) {
+                thresholdRepository.saveAll(thresholdsToSave);
+                log.info("Đã khởi tạo {} quy tắc ngưỡng cảnh báo mặc định cho 3 Zone", thresholdsToSave.size());
+            }
+        }
+
+        // 7. Đăng ký 4 nút cảm biến trải dài nhau cho mỗi khu (3 khu x 4 cảm biến = 12 cảm biến, mặc định INACTIVE)
+        if (!zones.isEmpty()) {
             Zone z1 = zones.get(0);
             Zone z2 = zones.size() > 1 ? zones.get(1) : z1;
             Zone z3 = zones.size() > 2 ? zones.get(2) : z1;
 
-            LocalDateTime now = LocalDateTime.now();
+            // Dọn dẹp các node pH dư thừa trước đây bị trùng tọa độ với trạm 003-SOIL để giữ đúng 12 trạm (4 trạm/khu)
+            List<String> deprecatedCodes = Arrays.asList("DEV-Z1-003-PH", "DEV-Z2-003-PH", "DEV-Z3-003-PH");
+            for (String deprecatedCode : deprecatedCodes) {
+                sensorRepository.findBySensorCode(deprecatedCode).ifPresent(sensor -> {
+                    sensorDataRepository.deleteBySensorId(sensor.getId());
+                    alertRepository.deleteBySensorId(sensor.getId());
+                    sensorRepository.delete(sensor);
+                    log.info("Đã xóa cảm biến trùng tọa độ {}", deprecatedCode);
+                });
+            }
 
-            // Zone 1 Sensors (Thung lũng nông trại Đông Nam Đà Lạt - Khu A)
-            Sensor s1 = new Sensor("DEV-Z1-001-TEMP", "Cảm biến Nhiệt độ Zone A", SensorType.TEMPERATURE, z1, 11.940100, 108.465900);
-            Sensor s2 = new Sensor("DEV-Z1-001-HUM", "Cảm biến Độ ẩm KK Zone A", SensorType.HUMIDITY, z1, 11.939900, 108.467400);
-            Sensor s3 = new Sensor("DEV-Z1-001-SOIL", "Cảm biến Độ ẩm đất Zone A", SensorType.SOIL_MOISTURE, z1, 11.939100, 108.465800);
-            Sensor s4 = new Sensor("DEV-Z1-001-LIGHT", "Cảm biến Ánh sáng Zone A", SensorType.LIGHT, z1, 11.939200, 108.467300);
+            // Tự động bổ sung nếu thiếu bất kỳ trạm nào trong 12 trạm 3 miền
+            List<Sensor> targetNodes = Arrays.asList(
+                    buildOfflineSensor("DEV-Z1-001-TEMP",  "Trạm 1 Đà Lạt (Nhiệt độ)",   SensorType.TEMPERATURE,   z1, 11.938600, 108.465000),
+                    buildOfflineSensor("DEV-Z1-002-HUM",   "Trạm 2 Đà Lạt (Độ ẩm KK)",   SensorType.HUMIDITY,      z1, 11.939100, 108.465800),
+                    buildOfflineSensor("DEV-Z1-003-SOIL",  "Trạm 3 Đà Lạt (Độ ẩm đất)",  SensorType.SOIL_MOISTURE, z1, 11.939600, 108.466600),
+                    buildOfflineSensor("DEV-Z1-004-LIGHT", "Trạm 4 Đà Lạt (Ánh sáng)",   SensorType.LIGHT,         z1, 11.940100, 108.467400),
 
-            // Zone 2 Sensors (Thung lũng nông trại Đông Nam Đà Lạt - Khu B)
-            Sensor s5 = new Sensor("DEV-Z2-001-TEMP", "Cảm biến Nhiệt độ Zone B", SensorType.TEMPERATURE, z2, 11.938200, 108.465800);
-            Sensor s6 = new Sensor("DEV-Z2-001-HUM", "Cảm biến Độ ẩm KK Zone B", SensorType.HUMIDITY, z2, 11.938100, 108.467400);
-            Sensor s7 = new Sensor("DEV-Z2-001-SOIL", "Cảm biến Độ ẩm đất Zone B", SensorType.SOIL_MOISTURE, z2, 11.937400, 108.465700);
-            Sensor s8 = new Sensor("DEV-Z2-001-LIGHT", "Cảm biến Ánh sáng Zone B", SensorType.LIGHT, z2, 11.937300, 108.467300);
+                    buildOfflineSensor("DEV-Z2-001-TEMP",  "Trạm 1 Đồng Nai (Nhiệt độ)",  SensorType.TEMPERATURE,   z2, 10.933400, 107.232300),
+                    buildOfflineSensor("DEV-Z2-002-HUM",   "Trạm 2 Đồng Nai (Độ ẩm KK)",  SensorType.HUMIDITY,      z2, 10.934800, 107.232300),
+                    buildOfflineSensor("DEV-Z2-003-SOIL",  "Trạm 3 Đồng Nai (Độ ẩm đất)", SensorType.SOIL_MOISTURE, z2, 10.936200, 107.232300),
+                    buildOfflineSensor("DEV-Z2-004-LIGHT", "Trạm 4 Đồng Nai (Ánh sáng)",  SensorType.LIGHT,         z2, 10.937600, 107.232300),
 
-            // Zone 3 Sensors (Thung lũng nông trại Đông Nam Đà Lạt - Khu C)
-            Sensor s9 = new Sensor("DEV-Z3-001-TEMP", "Cảm biến Nhiệt độ Zone C", SensorType.TEMPERATURE, z3, 11.936300, 108.465800);
-            Sensor s10 = new Sensor("DEV-Z3-001-HUM", "Cảm biến Độ ẩm KK Zone C", SensorType.HUMIDITY, z3, 11.936200, 108.467600);
-            Sensor s11 = new Sensor("DEV-Z3-001-SOIL", "Cảm biến Độ ẩm đất Zone C", SensorType.SOIL_MOISTURE, z3, 11.935300, 108.465700);
-            Sensor s12 = new Sensor("DEV-Z3-001-LIGHT", "Cảm biến Ánh sáng Zone C", SensorType.LIGHT, z3, 11.935400, 108.467400);
-
-            List<Sensor> savedSensors = sensorRepository.saveAll(Arrays.asList(s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12));
-            log.info("Đã tạo {} cảm biến mẫu kèm tọa độ GPS Đà Lạt", savedSensors.size());
-
-            // Seed dữ liệu telemetry mẫu ban đầu
-            List<SensorData> sampleData = Arrays.asList(
-                    new SensorData(24.5, "°C", 95.0, "NORMAL", now.minusMinutes(5), s1),
-                    new SensorData(65.0, "%", 95.0, "NORMAL", now.minusMinutes(5), s2),
-                    new SensorData(72.0, "%", 95.0, "NORMAL", now.minusMinutes(5), s3),
-                    new SensorData(850.0, "lux", 95.0, "NORMAL", now.minusMinutes(5), s4),
-
-                    new SensorData(22.8, "°C", 90.0, "NORMAL", now.minusMinutes(4), s5),
-                    new SensorData(70.0, "%", 90.0, "NORMAL", now.minusMinutes(4), s6),
-                    new SensorData(68.5, "%", 90.0, "NORMAL", now.minusMinutes(4), s7),
-                    new SensorData(920.0, "lux", 90.0, "NORMAL", now.minusMinutes(4), s8),
-
-                    new SensorData(26.2, "°C", 88.0, "NORMAL", now.minusMinutes(3), s9),
-                    new SensorData(60.5, "%", 88.0, "NORMAL", now.minusMinutes(3), s10),
-                    new SensorData(64.0, "%", 88.0, "NORMAL", now.minusMinutes(3), s11),
-                    new SensorData(1100.0, "lux", 88.0, "NORMAL", now.minusMinutes(3), s12)
+                    buildOfflineSensor("DEV-Z3-001-TEMP",  "Trạm 1 Sơn La (Nhiệt độ)",    SensorType.TEMPERATURE,   z3, 20.830000, 104.644100),
+                    buildOfflineSensor("DEV-Z3-002-HUM",   "Trạm 2 Sơn La (Độ ẩm KK)",    SensorType.HUMIDITY,      z3, 20.829300, 104.644400),
+                    buildOfflineSensor("DEV-Z3-003-SOIL",  "Trạm 3 Sơn La (Độ ẩm đất)",   SensorType.SOIL_MOISTURE, z3, 20.828600, 104.644700),
+                    buildOfflineSensor("DEV-Z3-004-LIGHT", "Trạm 4 Sơn La (Ánh sáng)",    SensorType.LIGHT,         z3, 20.827900, 104.645000)
             );
-            sensorDataRepository.saveAll(sampleData);
-            log.info("Đã khởi tạo telemetry mẫu cho các cảm biến phục vụ Leaflet Map và Realtime Dashboard");
+
+            for (Sensor target : targetNodes) {
+                if (sensorRepository.findBySensorCode(target.getSensorCode()).isEmpty()) {
+                    sensorRepository.save(target);
+                }
+            }
+
+            // Trải đều tọa độ cho toàn bộ cảm biến hiện có và đưa về INACTIVE khi khởi động server
+            // cho đến khi nhận tín hiệu thực tế từ IoT Simulator hoặc UAV
+            List<Sensor> existingSensors = sensorRepository.findAll();
+            boolean updated = false;
+            for (Sensor s : existingSensors) {
+                if (s.getStatus() != SensorStatus.INACTIVE) {
+                    s.setStatus(SensorStatus.INACTIVE);
+                    updated = true;
+                }
+                String code = s.getSensorCode();
+                if (code == null) continue;
+                double[] coords = resolveSpreadCoordinates(code);
+                if (coords != null) {
+                    s.setLatitude(coords[0]);
+                    s.setLongitude(coords[1]);
+                    updated = true;
+                }
+            }
+            if (updated) {
+                sensorRepository.saveAll(existingSensors);
+            }
+            log.info("Đã đồng bộ tọa độ trải dài cho {} nút cảm biến tại 3 khu vực (Đà Lạt, Đồng Nai, Sơn La)", existingSensors.size());
         }
 
-        // Khởi tạo UAV, Gateway và Mission lộ trình bay 4 điểm Khu A
-        if (uavRepository.count() == 0) {
-            Uav uav = new Uav();
-            uav.setCode("UAV-ALPHA-01");
-            uav.setName("Drone Giám Sát Alpha 01");
-            uav.setModel("Quadcopter-Agri");
-            uav.setStatus("ACTIVE");
-            uav.setToken("UAV-TOKEN-ALPHA-01");
-            uav.setIsConnected(true);
-            uav.setLatitude(11.9396);
-            uav.setLongitude(108.4662);
-            uav.setAltitude(30.0);
-            uav.setSpeed(8.0);
-            uav.setBatteryLevel(100.0);
-            uav.setLastSeenAt(LocalDateTime.now());
-            uavRepository.save(uav);
+        // 8. Đăng ký 1 UAV cho mỗi khu vực (Đà Lạt, Đồng Nai, Sơn La), Gateway và kế hoạch Mission mẫu
+        Uav uav1 = ensureUav(
+                "UAV-ALPHA-01",
+                "UAV Thu Thập Alpha 01",
+                "DJI Matrice 300 RTK",
+                "UAV-TOKEN-ALPHA-01",
+                11.9389,
+                108.4654,
+                100.0
+        );
+        Uav uav2 = ensureUav(
+                "UAV-BETA-02",
+                "UAV Thu Thập Beta 02",
+                "DJI Agras T30",
+                "UAV-TOKEN-BETA-02",
+                10.9334,
+                107.2319,
+                96.0
+        );
+        Uav uav3 = ensureUav(
+                "UAV-GAMMA-03",
+                "UAV Thu Thập Gamma 03",
+                "DJI Mavic 3 Multispectral",
+                "UAV-TOKEN-GAMMA-03",
+                20.8300,
+                104.6437,
+                98.0
+        );
 
+        if (gatewayRepository.count() == 0) {
             Gateway gw = new Gateway();
             gw.setCode("GW-01");
             gw.setIpAddress("192.168.1.100");
-            gw.setStatus("ACTIVE");
+            gw.setStatus("OFFLINE");
             gatewayRepository.save(gw);
-
-            Mission mission = new Mission();
-            mission.setName("Mission-KhuA-Demo");
-            mission.setStatus("CREATED");
-            mission.setUav(uav);
-            mission.setUavId("UAV-ALPHA-01");
-            mission.setZoneId(zones.isEmpty() ? 1L : zones.get(0).getId());
-            mission.setCurrentWaypointOrder(1);
-            mission.setCompletedWaypoints(0);
-            mission.setTotalWaypoints(4);
-            mission.setProgressPercent(0.0);
-            mission.setLastTelemetryAt(LocalDateTime.now());
-
-            Waypoint w1 = new Waypoint(1, 11.9389, 108.4654, 30.0, 8.0, "TAKEOFF", "PENDING", mission);
-            Waypoint w2 = new Waypoint(2, 11.9402, 108.4658, 50.0, 10.0, "NORMAL", "PENDING", mission);
-            Waypoint w3 = new Waypoint(3, 11.9401, 108.4676, 50.0, 8.0, "HOVER", "PENDING", mission);
-            Waypoint w4 = new Waypoint(4, 11.9390, 108.4672, 20.0, 5.0, "LANDING", "PENDING", mission);
-
-            mission.setWaypoints(new java.util.ArrayList<>(Arrays.asList(w1, w2, w3, w4)));
-            missionRepository.save(mission);
-            log.info("[DATA-INIT] Đã khởi tạo dữ liệu mẫu UAV (UAV-ALPHA-01), Gateway (GW-01) và Mission 4 điểm Khu A (Đà Lạt)");
         }
+
+        if (!zones.isEmpty()) {
+            Long z1Id = zones.get(0).getId();
+            Long z2Id = zones.size() > 1 ? zones.get(1).getId() : z1Id;
+            Long z3Id = zones.size() > 2 ? zones.get(2).getId() : z1Id;
+
+            List<Mission> existingMissions = missionRepository.findAll();
+            Set<String> officialUavCodes = Set.of(
+                    uav1.getCode().toUpperCase(),
+                    uav2.getCode().toUpperCase(),
+                    uav3.getCode().toUpperCase()
+            );
+            List<Mission> orphanMissions = existingMissions.stream()
+                    .filter(m -> {
+                        String code = m.getUav() != null ? m.getUav().getCode() : m.getUavId();
+                        return code == null || !officialUavCodes.contains(code.trim().toUpperCase());
+                    })
+                    .toList();
+            if (!orphanMissions.isEmpty()) {
+                missionRepository.deleteAll(orphanMissions);
+                existingMissions = missionRepository.findAll();
+                log.info("[DATA-INIT] Đã dọn dẹp {} mission lạc loài không thuộc 3 UAV chính thức", orphanMissions.size());
+            }
+
+            ensureMissionForUav(existingMissions, uav1, "Mission-DaLat-Survey", z1Id, new double[][]{
+                    {11.9389, 108.4654, 30.0, 8.0},
+                    {11.9402, 108.4658, 50.0, 10.0},
+                    {11.9401, 108.4676, 50.0, 8.0},
+                    {11.9390, 108.4672, 20.0, 5.0}
+            });
+            ensureMissionForUav(existingMissions, uav2, "Mission-DongNai-Survey", z2Id, new double[][]{
+                    {10.9334, 107.2319, 35.0, 9.0},
+                    {10.9376, 107.2319, 50.0, 9.5},
+                    {10.9376, 107.2328, 50.0, 9.0},
+                    {10.9334, 107.2328, 25.0, 6.0}
+            });
+            ensureMissionForUav(existingMissions, uav3, "Mission-SonLa-Survey", z3Id, new double[][]{
+                    {20.8300, 104.6437, 30.0, 7.5},
+                    {20.8279, 104.6444, 45.0, 8.0},
+                    {20.8282, 104.6454, 50.0, 8.0},
+                    {20.8302, 104.6448, 25.0, 5.0}
+            });
+        }
+        log.info("[DATA-INIT] Đã đồng bộ 3 UAV và kế hoạch bay cho 3 khu vực (Đà Lạt, Đồng Nai, Sơn La)");
+    }
+
+    private Uav ensureUav(String code,
+                          String name,
+                          String model,
+                          String token,
+                          double stationLat,
+                          double stationLng,
+                          double battery) {
+        return uavRepository.findByCode(code).map(existing -> {
+            // Nếu UAV đang ở trạng thái IDLE / ngoại tuyến tại trạm, đặt đúng tọa độ trạm xuất kích (WP-01)
+            if ("IDLE".equalsIgnoreCase(existing.getStatus()) && !Boolean.TRUE.equals(existing.getIsConnected())) {
+                existing.setLatitude(stationLat);
+                existing.setLongitude(stationLng);
+                return uavRepository.save(existing);
+            }
+            return existing;
+        }).orElseGet(() -> {
+            Uav uav = new Uav();
+            uav.setCode(code);
+            uav.setName(name);
+            uav.setModel(model);
+            uav.setStatus("IDLE");
+            uav.setToken(token);
+            uav.setIsConnected(false);
+            uav.setLatitude(stationLat);
+            uav.setLongitude(stationLng);
+            uav.setAltitude(0.0);
+            uav.setSpeed(0.0);
+            uav.setBatteryLevel(battery);
+            return uavRepository.save(uav);
+        });
+    }
+
+    private void ensureMissionForUav(List<Mission> existingMissions,
+                                     Uav uav,
+                                     String missionName,
+                                     Long zoneId,
+                                     double[][] coords) {
+        boolean hasMission = existingMissions.stream()
+                .anyMatch(m -> uav.getCode().equalsIgnoreCase(m.getUavId())
+                        || missionName.equalsIgnoreCase(m.getName())
+                        || (m.getUavId() == null && m.getUav() != null && uav.getCode().equalsIgnoreCase(m.getUav().getCode())));
+        if (hasMission) {
+            return;
+        }
+        Mission mission = new Mission();
+        mission.setName(missionName);
+        mission.setStatus("CREATED");
+        mission.setUav(uav);
+        mission.setUavId(uav.getCode());
+        mission.setZoneId(zoneId);
+        mission.setCurrentWaypointOrder(1);
+        mission.setCompletedWaypoints(0);
+        mission.setTotalWaypoints(coords.length);
+        mission.setProgressPercent(0.0);
+
+        String[] types = {"TAKEOFF", "NORMAL", "HOVER", "LANDING"};
+        List<Waypoint> wps = new ArrayList<>();
+        for (int i = 0; i < coords.length; i++) {
+            String wpType = i < types.length ? types[i] : "NORMAL";
+            wps.add(new Waypoint(i + 1, coords[i][0], coords[i][1], coords[i][2], coords[i][3], wpType, "PENDING", mission));
+        }
+        mission.setWaypoints(wps);
+        missionRepository.save(mission);
+    }
+
+    private User ensureAccount(String username, String email, String rawPassword, String fullName, Role role) {
+        return userRepository.findByUsername(username).orElseGet(() -> {
+            User user = new User(username, email, passwordEncoder.encode(rawPassword), fullName);
+            Set<Role> roles = new HashSet<>();
+            if (role != null) {
+                roles.add(role);
+            }
+            user.setRoles(roles);
+            return userRepository.save(user);
+        });
+    }
+
+    private Sensor buildOfflineSensor(String code, String name, SensorType type, Zone zone, double lat, double lng) {
+        Sensor s = new Sensor(code, name, type, zone, lat, lng);
+        s.setStatus(SensorStatus.INACTIVE);
+        return s;
+    }
+
+    private void purgeLegacyUnsupportedSensorTypes() {
+        if (dataSource == null) {
+            return;
+        }
+        String[] statements = {
+                "DELETE FROM \"thresholds\" WHERE \"sensor_type\" IN ('WATER_LEVEL', 'CO2')",
+                "DELETE FROM \"sensor_data\" WHERE \"sensor_id\" IN (SELECT \"id\" FROM \"sensors\" WHERE \"sensor_type\" IN ('WATER_LEVEL', 'CO2'))",
+                "DELETE FROM \"alerts\" WHERE \"sensor_id\" IN (SELECT \"id\" FROM \"sensors\" WHERE \"sensor_type\" IN ('WATER_LEVEL', 'CO2'))",
+                "DELETE FROM \"sensors\" WHERE \"sensor_type\" IN ('WATER_LEVEL', 'CO2')"
+        };
+        try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+            for (String sql : statements) {
+                try {
+                    st.executeUpdate(sql);
+                } catch (Exception ex) {
+                    log.debug("Bỏ qua câu lệnh dọn dẹp legacy sensor types ({}): {}", sql, ex.getMessage());
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("Không thể mở kết nối dọn dẹp legacy sensor types: {}", ex.getMessage());
+        }
+    }
+
+    private void purgeStaleHeartbeatSyncLogs() {
+        if (dataSource == null) {
+            return;
+        }
+        String sql = "DELETE FROM \"sync_logs\" WHERE \"status\" = 'SUCCESS' "
+                + "AND (\"total_records\" IS NULL OR \"total_records\" = 0) "
+                + "AND (\"synced_records\" IS NULL OR \"synced_records\" = 0) "
+                + "AND \"message\" LIKE 'Xác thực bắt tay thành công%'";
+        try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+            int deleted = st.executeUpdate(sql);
+            if (deleted > 0) {
+                log.info("[CLEANUP] Đã dọn {} bản ghi SyncLog heartbeat dư thừa để giải phóng bộ nhớ.", deleted);
+            }
+        } catch (Exception ex) {
+            log.debug("Bỏ qua dọn dẹp SyncLog heartbeat cũ: {}", ex.getMessage());
+        }
+    }
+
+    private double[] resolveSpreadCoordinates(String code) {
+        int slot = 0;
+        if (code.contains("-002") || code.endsWith("-HUM")) slot = 1;
+        else if (code.contains("-003") || code.endsWith("-SOIL")) slot = 2;
+        else if (code.contains("-004") || code.endsWith("-LIGHT")) slot = 3;
+
+        if (code.startsWith("DEV-Z1-")) {
+            return new double[]{
+                    11.938600 + slot * 0.000500,
+                    108.465000 + slot * 0.000800
+            };
+        } else if (code.startsWith("DEV-Z2-")) {
+            return new double[]{
+                    10.933400 + slot * 0.001400,
+                    107.232300
+            };
+        } else if (code.startsWith("DEV-Z3-")) {
+            return new double[]{
+                    20.830000 - slot * 0.000700,
+                    104.644100 + slot * 0.000300
+            };
+        }
+        return null;
     }
 }
