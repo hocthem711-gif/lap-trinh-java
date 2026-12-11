@@ -40,7 +40,7 @@ const ALL_SENSOR_TYPES: SensorType[] = [
   'HUMIDITY',
   'SOIL_MOISTURE',
   'LIGHT',
-  'CO2',
+  'PH',
 ];
 
 // ==================== Kiểm định Toán học Dải Ngưỡng 4 Mốc ====================
@@ -271,17 +271,17 @@ function createInitialAlerts(): AlertItem[] {
       zoneId: 2,
       zoneName: 'Khu B — Nhà Màng Thủy Canh',
       sensorId: 8,
-      sensorCode: 'CO2-001',
-      sensorType: 'CO2',
+      sensorCode: 'DEV-Z2-003',
+      sensorType: 'PH',
       alertLevel: 'WARNING',
       status: 'ACKNOWLEDGED',
       isRead: true,
-      measuredValue: 1380,
-      unit: 'ppm',
-      thresholdMin: 350,
-      thresholdMax: 1200,
+      measuredValue: 4.8,
+      unit: 'pH',
+      thresholdMin: 5.5,
+      thresholdMax: 7.0,
       message:
-        'Nồng độ CO₂ trong Nhà Màng Thủy Canh tăng cao (1380 ppm > 1200 ppm). Kỹ thuật viên đã tiếp nhận kiểm tra cửa gió.',
+        'Độ pH đất / dung dịch trong Khu B giảm thấp (4.8 pH < 5.5 pH). Kỹ thuật viên đã tiếp nhận điều chỉnh dung dịch.',
       createdAt: new Date(now - 48 * 60 * 1000).toISOString(),
     },
     {
@@ -466,7 +466,7 @@ function inferAlertSourceType(raw: BackendAlertRaw): AlertItem['sensorType'] {
   if (text.includes('SOIL') || text.includes('ẨM ĐẤT')) return 'SOIL_MOISTURE';
   if (text.includes('HUMI') || text.includes('ĐỘ ẨM')) return 'HUMIDITY';
   if (text.includes('LIGHT') || text.includes('LUX') || text.includes('ÁNH SÁNG')) return 'LIGHT';
-  if (text.includes('CO2') || text.includes('PPM')) return 'CO2';
+  if (text.includes('PH') || text.includes('ĐỘ PH')) return 'PH';
   return 'TEMPERATURE';
 }
 
@@ -523,30 +523,29 @@ export const thresholdApi = {
   async getByZone(zone: Zone): Promise<ThresholdRule[]> {
     try {
       const res = await apiClient.get<{ data?: BackendThresholdRaw[] }>(`/thresholds/zone/${zone.id}`);
-      if (res.data?.data && Array.isArray(res.data.data) && res.data.data.length > 0) {
-        return res.data.data.map((item) => normalizeThresholdRule(item, zone));
+      if (Array.isArray(res.data?.data)) {
+        return res.data.data
+          .filter((item) => ALL_SENSOR_TYPES.includes(item.sensorType))
+          .map((item) => normalizeThresholdRule(item, zone));
       }
     } catch {
-      // Fallback sang dữ liệu nội bộ khi Backend LTJ-26 chưa khởi chạy
+      // Backend không phản hồi hoặc chưa đăng nhập
     }
-    return ensureZoneThresholdsExist(zone).map((r) => ({
-      ...r,
-      zoneName: zone.name,
-      farmId: zone.farmId,
-      farmName: zone.farmName,
-    }));
+    return [];
   },
 
   async getAll(): Promise<ThresholdRule[]> {
     try {
       const res = await apiClient.get<{ data?: BackendThresholdRaw[] }>('/thresholds');
-      if (res.data?.data && Array.isArray(res.data.data) && res.data.data.length > 0) {
-        return res.data.data.map((item) => normalizeThresholdRule(item));
+      if (Array.isArray(res.data?.data)) {
+        return res.data.data
+          .filter((item) => ALL_SENSOR_TYPES.includes(item.sensorType))
+          .map((item) => normalizeThresholdRule(item));
       }
     } catch {
-      // Fallback
+      // Backend không phản hồi
     }
-    return [...mockThresholds];
+    return [];
   },
 
   async saveRule(payload: ThresholdUpdatePayload, zone: Zone): Promise<ThresholdRule> {
@@ -733,7 +732,7 @@ export const alertApi = {
   async getAll(): Promise<AlertItem[]> {
     try {
       const res = await apiClient.get<{ data?: BackendAlertRaw[] }>('/alerts');
-      if (res.data?.data && Array.isArray(res.data.data) && res.data.data.length > 0) {
+      if (Array.isArray(res.data?.data)) {
         const normalized = res.data.data.map((item) => normalizeAlertItem(item));
         mockAlerts = normalized;
         return normalized.sort(
@@ -741,11 +740,9 @@ export const alertApi = {
         );
       }
     } catch {
-      // Fallback
+      // Backend không phản hồi -> không hiển thị cảnh báo giả
     }
-    return [...mockAlerts].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
+    return [];
   },
 
   async acknowledge(alertId: number): Promise<AlertItem> {

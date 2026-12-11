@@ -5,7 +5,7 @@ import { login } from '../services/authService'
 import './Login.css'
 
 type LoginProps = {
-  onLogin: (username: string) => void
+  onLogin: (username: string, roles: string[]) => void
 }
 
 export default function Login({ onLogin }: LoginProps) {
@@ -28,7 +28,7 @@ export default function Login({ onLogin }: LoginProps) {
 
     try {
       const user = await login(username.trim(), password)
-      onLogin(user.fullName || user.username)
+      onLogin(user.fullName || user.username, user.roles || [])
     } catch (err) {
       setError(
         err instanceof Error
@@ -107,7 +107,9 @@ export default function Login({ onLogin }: LoginProps) {
           </button>
         </form>
 
-        <p className="login-note">UAV Monitoring Platform</p>
+        <p className="login-note">
+          Phân quyền thực tế: Quản trị viên (<code>admin</code>) &bull; Vận hành UAV &amp; Thiết bị (<code>operator</code>)
+        </p>
       </section>
     </main>
   )

@@ -4,10 +4,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import type { RootState, AppDispatch } from './store'
 import {
+  applyLiveUavTelemetry,
   initFlightMonitorData,
+  recordLiveFlightPacket,
   restoreFlightMonitorDefaults,
   toggleTelemetryStream,
 } from './store/slices/flightMonitorSlice'
+import { telemetrySocketClient } from './services/telemetrySocketClient'
 import {
   initializeMissionReviewExportData,
   setSelectedMissionId,
@@ -15,7 +18,9 @@ import {
 import { toggleStreaming } from './store/slices/sensorRealtimeSlice'
 import { fetchUAVs } from './store/slices/deviceSlice'
 import Login from './components/Login'
-import { logout } from './services/authService'
+import { getSavedRoles, logout, registerUser } from './services/authService'
+import { deleteUser as deleteUserApi, getUsers as getUsersApi } from './services/userService'
+import { API_BASE_URL } from './config/apiConfig'
 import SensorOverviewMap from './components/SensorOverviewMap'
 import FlightPathPlanner from './components/FlightPathPlanner'
 import ZoneComparisonSync from './components/ZoneComparisonSync'
@@ -90,86 +95,24 @@ const menuItems = [
   { label: 'Cài đặt', icon: Settings },
 ]
 
-const defaultUavList = [
-  {
-    id: 'UAV-001',
-    name: 'UAV Trinh sát 01',
-    model: 'DJI Matrice 300',
-    battery: 92,
-    signal: 98,
-    online: true,
-    status: 'Đang hoạt động',
-    location: 'Khu vực A',
-  },
-  {
-    id: 'UAV-002',
-    name: 'UAV Giám sát 02',
-    model: 'DJI Matrice 30',
-    battery: 67,
-    signal: 85,
-    online: true,
-    status: 'Chờ nhiệm vụ',
-    location: 'Khu vực B',
-  },
-  {
-    id: 'UAV-003',
-    name: 'UAV Tuần tra 03',
-    model: 'Autel EVO II',
-    battery: 24,
-    signal: 42,
-    online: false,
-    status: 'Pin thấp',
-    location: 'Khu vực C',
-  },
-]
+const ADMIN_ONLY_MENUS = new Set(['Quản lý người dùng'])
+const FARM_ADMIN_MENUS = new Set(['Ngưỡng & Cảnh báo', 'Xuất Excel & Review Mission'])
 
 type UserItem = {
   id: number
+  username: string
   name: string
   email: string
   role: string
   status: string
 }
 
-const USERS_STORAGE_KEY = 'smartfarm_system_users_v1'
-
-const initialUsers: UserItem[] = [
-  {
-    id: 1,
-    name: 'Long Hồ',
-    email: 'nguyenho26062006@gmail.com',
-    role: 'Quản trị viên',
-    status: 'Hoạt động',
-  },
-  {
-    id: 2,
-    name: 'Đình Hiệu',
-    email: 'hieuclet@gmail.com',
-    role: 'Người vận hành',
-    status: 'Hoạt động',
-  },
-  {
-    id: 3,
-    name: 'Thiện Hiếu',
-    email: 'thienhieu@gmail.com',
-    role: 'Người vận hành',
-    status: 'Hoạt động',
-  },
-  {
-    id: 4,
-    name: 'Trần Nguyễn Bảo Hoàng',
-    email: 'hocthem711@gmail.com',
-    role: 'Quản trị viên',
-    status: 'Hoạt động',
-  },
-  {
-    id: 5,
-    name: 'Nguyễn Trường An',
-    email: 'nguyentruonganth2019@gmail.com',
-    role: 'Người vận hành',
-    status: 'Hoạt động',
-  },
-]
+function formatRoleLabel(roles: string[]): string {
+  if (roles.includes('ROLE_ADMIN')) return 'Quản trị viên nông trại'
+  if (roles.includes('ROLE_OPERATOR')) return 'Vận hành UAV & Thiết bị'
+  if (roles.includes('ROLE_FARMER')) return 'Chủ trang trại'
+  return 'Nhân sự vận hành'
+}
 
 
 const activityChartOptions = {
@@ -203,6 +146,21 @@ function App() {
 
   const [isLoggedIn, setIsLoggedIn] = useState(() => Boolean(localStorage.getItem('accessToken')))
   const [username, setUsername] = useState(() => localStorage.getItem('savedUsername') || '')
+  const [userRoles, setUserRoles] = useState<string[]>(() => getSavedRoles())
+  const [backendOnline, setBackendOnline] = useState<boolean>(true)
+
+  const isAdminUser = userRoles.includes('ROLE_ADMIN')
+  const isFarmManager = isAdminUser || userRoles.includes('ROLE_FARMER')
+
+  const visibleMenuItems = useMemo(
+    () =>
+      menuItems.filter((item) => {
+        if (ADMIN_ONLY_MENUS.has(item.label)) return isAdminUser
+        if (FARM_ADMIN_MENUS.has(item.label)) return isFarmManager
+        return true
+      }),
+    [isAdminUser, isFarmManager],
+  )
 
   const [activePage, setActivePage] = useState(() => {
     const saved = sessionStorage.getItem('smartfarm_active_page')
@@ -210,82 +168,114 @@ function App() {
   })
 
   useEffect(() => {
+    if (!visibleMenuItems.some((m) => m.label === activePage)) {
+      setActivePage('Tổng quan')
+    }
+  }, [visibleMenuItems, activePage])
+
+  useEffect(() => {
     sessionStorage.setItem('smartfarm_active_page', activePage)
   }, [activePage])
   const [globalSearch, setGlobalSearch] = useState('')
   const [uavSearch, setUavSearch] = useState('')
-  const [users, setUsers] = useState<UserItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(USERS_STORAGE_KEY)
-      if (saved) {
-        const parsed = JSON.parse(saved) as UserItem[]
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed
-      }
-    } catch {
-      // Fallback to initialUsers
-    }
-    return initialUsers
-  })
+  const [users, setUsers] = useState<UserItem[]>([])
   const [userSearch, setUserSearch] = useState('')
 
   useEffect(() => {
-    try {
-      localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users))
-    } catch {
-      // Ignore storage errors
+    let cancelled = false
+    const checkHealth = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/health`, { signal: AbortSignal.timeout(3000) })
+        if (!cancelled) setBackendOnline(res.ok)
+      } catch {
+        if (!cancelled) setBackendOnline(false)
+      }
     }
-  }, [users])
+    checkHealth()
+    const timer = window.setInterval(checkHealth, 15000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [])
 
   useEffect(() => {
     if (!isLoggedIn) return
     dispatch(initFlightMonitorData())
     dispatch(fetchUAVs())
-  }, [dispatch, isLoggedIn])
+    telemetrySocketClient.connect()
+    const unsubTelemetry = telemetrySocketClient.subscribeTelemetry((data) => {
+      dispatch(applyLiveUavTelemetry(data))
+    })
+    const unsubSensorPkt = telemetrySocketClient.subscribeSensorPacket((pkt) => {
+      dispatch(recordLiveFlightPacket(pkt))
+    })
+    if (isAdminUser) {
+      getUsersApi()
+        .then((apiUsers) => {
+          setUsers(
+            apiUsers.map((u) => ({
+              id: u.id,
+              username: u.username,
+              name: u.fullName || u.username,
+              email: u.email,
+              role: formatRoleLabel(u.roles || []),
+              status: u.active !== false ? 'Hoạt động' : 'Tạm khóa',
+            })),
+          )
+        })
+        .catch(() => setUsers([]))
+    } else {
+      setUsers([])
+    }
+    return () => {
+      unsubTelemetry()
+      unsubSensorPkt()
+    }
+  }, [dispatch, isLoggedIn, isAdminUser])
 
   const uavList = useMemo(() => {
-    const fromSessions =
-      monitorSessions.length > 0
-        ? monitorSessions.map((s) => {
-            const battery = Math.round(s.batteryPercent)
-            const status =
-              battery <= 25
-                ? 'Pin thấp'
-                : s.status === 'FLYING' || s.status === 'RETURNING'
-                  ? 'Đang hoạt động'
-                  : 'Chờ nhiệm vụ'
-            return {
-              id: s.uavId,
-              name: s.uavName,
-              model: s.uavModel,
-              battery,
-              signal: s.signalStrength,
-              online: s.status !== 'COLLECTION_ERROR',
-              status,
-              location: s.zoneName.split(' - ')[0] || s.zoneName,
-            }
-          })
-        : defaultUavList
-
-    const seen = new Set(fromSessions.map((u) => u.id))
-    const extras = deviceUavs
-      .filter((u) => !seen.has(u.id))
-      .map((u) => ({
-        id: u.id,
-        name: u.name,
-        model: u.model,
-        battery: Math.round(u.battery),
-        signal: Math.round(u.signal),
-        online: u.status !== 'OFFLINE',
-        status:
-          u.battery <= 25
+    const fromDevices = deviceUavs.map((u) => ({
+      id: u.id,
+      name: u.name,
+      model: u.model,
+      battery: Math.round(u.battery),
+      signal: Math.round(u.signal),
+      online: u.status !== 'OFFLINE',
+      status:
+        u.status === 'OFFLINE'
+          ? 'Ngoại tuyến'
+          : u.battery <= 25
             ? 'Pin thấp'
             : u.status === 'ACTIVE'
               ? 'Đang hoạt động'
               : 'Chờ nhiệm vụ',
-        location: u.location,
-      }))
+      location: u.location,
+    }))
 
-    return [...fromSessions, ...extras]
+    const seen = new Set(fromDevices.map((u) => u.id))
+    const sessionExtras = monitorSessions
+      .filter((s) => !seen.has(s.uavId))
+      .map((s) => {
+        const battery = Math.round(s.batteryPercent)
+        return {
+          id: s.uavId,
+          name: s.uavName,
+          model: s.uavModel,
+          battery,
+          signal: s.signalStrength,
+          online: s.status !== 'COLLECTION_ERROR',
+          status:
+            battery <= 25
+              ? 'Pin thấp'
+              : s.status === 'FLYING' || s.status === 'RETURNING'
+                ? 'Đang hoạt động'
+                : 'Chờ nhiệm vụ',
+          location: s.zoneName.split(' - ')[0] || s.zoneName,
+        }
+      })
+
+    return [...fromDevices, ...sessionExtras]
   }, [monitorSessions, deviceUavs])
 
   const totalUavs = uavList.length
@@ -353,16 +343,19 @@ function App() {
   const [showAddUserForm, setShowAddUserForm] = useState(false)
 
   const [newUser, setNewUser] = useState({
-         name: '',
-         email: '',
-         role: 'Operator',
-})
+    username: '',
+    name: '',
+    email: '',
+    password: '',
+    role: 'ROLE_OPERATOR',
+  })
 
   if (!isLoggedIn) {
     return (
       <Login
-        onLogin={(name) => {
+        onLogin={(name, roles) => {
           setUsername(name)
+          setUserRoles(roles)
           setIsLoggedIn(true)
         }}
       />
@@ -386,7 +379,7 @@ function App() {
         <p className="menu-heading">MENU CHÍNH</p>
 
         <nav className="sidebar-nav">
-          {menuItems.map((item) => {
+          {visibleMenuItems.map((item) => {
             const Icon = item.icon
 
             return (
@@ -408,10 +401,13 @@ function App() {
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="connection-dot" />
+          <div
+            className="connection-dot"
+            style={{ background: backendOnline ? '#22c55e' : '#ef4444' }}
+          />
           <div>
-            <strong>Hệ thống trực tuyến</strong>
-            <span>Tất cả dịch vụ sẵn sàng</span>
+            <strong>{backendOnline ? 'Máy chủ trực tuyến' : 'Mất kết nối máy chủ'}</strong>
+            <span>{backendOnline ? 'Kết nối API sẵn sàng' : 'Không phản hồi từ Backend'}</span>
           </div>
         </div>
       </aside>
@@ -499,11 +495,7 @@ function App() {
                     ? 'Administrator'
                     : username}
                 </strong>
-                <span>
-                  {username.toLowerCase().includes('farmer')
-                    ? 'Chủ trang trại'
-                    : 'Quản trị viên'}
-                </span>
+                <span>{formatRoleLabel(userRoles)}</span>
               </div>
 
               <button
@@ -513,6 +505,7 @@ function App() {
                   logout()
                   setIsLoggedIn(false)
                   setUsername('')
+                  setUserRoles([])
                   setActivePage('Tổng quan')
                   setUavSearch('')
                 }}
@@ -796,7 +789,7 @@ function App() {
       type="button"
       className="back-button"
       onClick={() => {
-        setNewUser({ name: '', email: '', role: 'Người vận hành' })
+        setNewUser({ username: '', name: '', email: '', password: '', role: 'ROLE_OPERATOR' })
         setShowAddUserForm(true)
       }}
     >
@@ -822,46 +815,63 @@ function App() {
 
     <form
       className="add-user-form"
-      onSubmit={(event) => {
+      onSubmit={async (event) => {
         event.preventDefault()
 
+        const uname = newUser.username.trim()
         const name = newUser.name.trim()
         const email = newUser.email.trim()
+        const password = newUser.password
 
-        if (!name || !email) {
-          window.alert('Vui lòng nhập đầy đủ họ tên và email.')
+        if (!uname || !name || !email || !password) {
+          window.alert('Vui lòng nhập đầy đủ tên đăng nhập, họ tên, email và mật khẩu.')
           return
         }
 
-        const emailExists = users.some(
-          (user) => user.email.toLowerCase() === email.toLowerCase(),
-        )
-
-        if (emailExists) {
-          window.alert('Email này đã tồn tại.')
-          return
-        }
-
-        setUsers((current) => [
-          ...current,
-          {
-            id: Date.now(),
-            name,
+        try {
+          await registerUser({
+            username: uname,
+            fullName: name,
             email,
+            password,
             role: newUser.role,
-            status: 'Hoạt động',
-          },
-        ])
-
-        setUserSearch('')
-        setNewUser({
-          name: '',
-          email: '',
-          role: 'Người vận hành',
-        })
-        setShowAddUserForm(false)
+          })
+          const apiUsers = await getUsersApi()
+          setUsers(
+            apiUsers.map((u) => ({
+              id: u.id,
+              username: u.username,
+              name: u.fullName || u.username,
+              email: u.email,
+              role: formatRoleLabel(u.roles || []),
+              status: u.active !== false ? 'Hoạt động' : 'Tạm khóa',
+            })),
+          )
+          setUserSearch('')
+          setNewUser({ username: '', name: '', email: '', password: '', role: 'ROLE_OPERATOR' })
+          setShowAddUserForm(false)
+        } catch (err) {
+          window.alert(err instanceof Error ? err.message : 'Không thể tạo người dùng mới.')
+        }
       }}
     >
+      <div className="form-field">
+        <label htmlFor="new-user-username">Tên đăng nhập</label>
+        <input
+          id="new-user-username"
+          type="text"
+          value={newUser.username}
+          onChange={(event) =>
+            setNewUser((current) => ({
+              ...current,
+              username: event.target.value,
+            }))
+          }
+          placeholder="vd: operator02"
+          required
+        />
+      </div>
+
       <div className="form-field">
         <label htmlFor="new-user-name">Họ và tên</label>
         <input
@@ -897,6 +907,24 @@ function App() {
       </div>
 
       <div className="form-field">
+        <label htmlFor="new-user-password">Mật khẩu khởi tạo</label>
+        <input
+          id="new-user-password"
+          type="password"
+          value={newUser.password}
+          onChange={(event) =>
+            setNewUser((current) => ({
+              ...current,
+              password: event.target.value,
+            }))
+          }
+          placeholder="Tối thiểu 6 ký tự"
+          minLength={6}
+          required
+        />
+      </div>
+
+      <div className="form-field">
         <label htmlFor="new-user-role">Vai trò</label>
         <select
           id="new-user-role"
@@ -908,8 +936,8 @@ function App() {
             }))
           }
         >
-          <option value="Quản trị viên">Quản trị viên</option>
-          <option value="Người vận hành">Người vận hành</option>
+          <option value="ROLE_OPERATOR">Vận hành UAV &amp; Thiết bị (Operator)</option>
+          <option value="ROLE_FARMER">Chủ trang trại (Farm Manager)</option>
         </select>
       </div>
 
@@ -973,15 +1001,20 @@ function App() {
                   <button
                     type="button"
                     className="logout-button"
-                    onClick={() => {
+                    onClick={async () => {
                       if (
                         window.confirm(
                           `Bạn có chắc muốn xóa ${user.name}?`,
                         )
                       ) {
-                        setUsers((current) =>
-                          current.filter((item) => item.id !== user.id),
-                        )
+                        try {
+                          await deleteUserApi(user.id)
+                          setUsers((current) =>
+                            current.filter((item) => item.id !== user.id),
+                          )
+                        } catch (err) {
+                          window.alert(err instanceof Error ? err.message : 'Không thể xóa người dùng.')
+                        }
                       }
                     }}
                   >

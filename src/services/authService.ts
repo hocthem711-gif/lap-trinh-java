@@ -10,31 +10,19 @@ export interface AuthData {
   roles: string[]
 }
 
-const OFFLINE_DEMO_ACCOUNTS: Record<string, { password: string; data: AuthData }> = {
-  admin: {
-    password: 'admin',
-    data: {
-      accessToken: 'offline-demo-jwt-token-admin',
-      tokenType: 'Bearer',
-      id: 1,
-      username: 'admin',
-      email: 'admin@smartfarm.vn',
-      fullName: 'Administrator',
-      roles: ['ROLE_ADMIN'],
-    },
-  },
-  farmer: {
-    password: 'farmer',
-    data: {
-      accessToken: 'offline-demo-jwt-token-farmer',
-      tokenType: 'Bearer',
-      id: 2,
-      username: 'farmer',
-      email: 'farmer@smartfarm.vn',
-      fullName: 'Nguyễn Trường An',
-      roles: ['ROLE_FARMER'],
-    },
-  },
+export function getSavedRoles(): string[] {
+  try {
+    const raw = localStorage.getItem('savedRoles')
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) {
+        return parsed.map(String)
+      }
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return []
 }
 
 export async function login(
@@ -47,26 +35,16 @@ export async function login(
       body: JSON.stringify({ usernameOrEmail, password }),
     })
 
+    const roles = Array.isArray(result.data.roles) ? result.data.roles : []
     localStorage.setItem('accessToken', result.data.accessToken)
     localStorage.setItem('savedUsername', result.data.fullName || result.data.username)
+    localStorage.setItem('savedLoginUsername', result.data.username || '')
+    localStorage.setItem('savedRoles', JSON.stringify(roles))
 
     return result.data
   } catch (err) {
-    // Nếu lỗi kết nối mạng (Backend chưa bật), cho phép fallback đăng nhập chế độ Demo Offline
     if (err instanceof TypeError) {
-      const key = usernameOrEmail.trim().toLowerCase()
-      const demo = OFFLINE_DEMO_ACCOUNTS[key]?.data ?? {
-        accessToken: `offline-demo-jwt-${Date.now()}`,
-        tokenType: 'Bearer',
-        id: 99,
-        username: usernameOrEmail.trim(),
-        email: `${key}@smartfarm.vn`,
-        fullName: usernameOrEmail.trim(),
-        roles: ['ROLE_ADMIN'],
-      }
-      localStorage.setItem('accessToken', demo.accessToken)
-      localStorage.setItem('savedUsername', demo.fullName || demo.username)
-      return demo
+      throw new Error('Không thể kết nối tới máy chủ Backend. Vui lòng kiểm tra trạng thái máy chủ.')
     }
     throw err
   }
@@ -90,4 +68,6 @@ export async function registerUser(user: {
 export function logout() {
   localStorage.removeItem('accessToken')
   localStorage.removeItem('savedUsername')
+  localStorage.removeItem('savedLoginUsername')
+  localStorage.removeItem('savedRoles')
 }
