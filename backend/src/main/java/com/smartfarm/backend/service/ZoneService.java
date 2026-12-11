@@ -1,5 +1,6 @@
 package com.smartfarm.backend.service;
 
+import com.smartfarm.backend.dto.request.ZoneGeofenceRequest;
 import com.smartfarm.backend.dto.request.ZoneRequest;
 import com.smartfarm.backend.dto.response.ZoneResponse;
 
@@ -11,5 +12,6 @@ public interface ZoneService {
     List<ZoneResponse> getZonesByFarmId(Long farmId);
     ZoneResponse getZoneById(Long id);
     ZoneResponse updateZone(Long id, ZoneRequest request);
+    ZoneResponse updateZoneGeofence(Long id, ZoneGeofenceRequest request);
     void deleteZone(Long id);
 }

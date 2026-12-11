@@ -94,6 +94,14 @@ class MissionServiceTest {
         Mission flying = missionService.updateMissionStatus(20L, " flying ");
         assertEquals("FLYING", flying.getStatus());
 
+        Mission completed = missionService.updateMissionStatus(20L, "COMPLETED");
+        assertEquals("COMPLETED", completed.getStatus());
+        assertEquals(100.0, completed.getProgressPercent());
+
+        existing.setStatus("DISPATCHED");
+        assertThrows(IllegalArgumentException.class,
+                () -> missionService.updateMissionStatus(20L, "COMPLETED"));
+
         assertThrows(IllegalArgumentException.class,
                 () -> missionService.updateMissionStatus(20L, "UNKNOWN_STATE"));
     }

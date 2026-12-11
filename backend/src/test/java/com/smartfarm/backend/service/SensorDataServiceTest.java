@@ -311,4 +311,68 @@ class SensorDataServiceTest {
         assertEquals(0, response.getTotalSaved());
         assertEquals(0, response.getTotalDuplicatesSkipped());
     }
+
+    @Test
+    @DisplayName("Bulk Sync 4 trạm cảm biến trong 1 chuyến bay lưu đủ 4 gói tin và giữ nguyên cả 5 chỉ số trên từng cảm biến")
+    void testSyncBulkDataFourStationsFiveMetricsPerPacket() {
+        long ts = 1793705300L;
+        List<IoTSimulatorPayload> flightPackets = List.of(
+                new IoTSimulatorPayload("DEV-Z1-001", 1L, 1L, 20.5, 78.0, 68.0, 12000.0, 5.85, 92.0, "NORMAL", ts),
+                new IoTSimulatorPayload("DEV-Z1-002", 1L, 1L, 20.6, 77.5, 68.4, 12100.0, 5.88, 91.0, "NORMAL", ts),
+                new IoTSimulatorPayload("DEV-Z1-003", 1L, 1L, 20.7, 77.2, 68.7, 12050.0, 5.90, 90.0, "NORMAL", ts),
+                new IoTSimulatorPayload("DEV-Z1-004", 1L, 1L, 20.8, 76.9, 69.0, 12200.0, 5.92, 89.0, "NORMAL", ts)
+        );
+        BulkSyncPayload payload = new BulkSyncPayload("SYNC-UAV-ALPHA-01-TEST", "UAV-ALPHA-01", flightPackets);
+
+        Sensor s1 = new Sensor("DEV-Z1-001-TEMP", "Tram 1", SensorType.TEMPERATURE, sampleZone, 11.9386, 108.4650);
+        s1.setId(101L);
+        Sensor s2 = new Sensor("DEV-Z1-002-HUM", "Tram 2", SensorType.HUMIDITY, sampleZone, 11.9391, 108.4658);
+        s2.setId(102L);
+        Sensor s3 = new Sensor("DEV-Z1-003-SOIL", "Tram 3", SensorType.SOIL_MOISTURE, sampleZone, 11.9396, 108.4666);
+        s3.setId(103L);
+        Sensor s4 = new Sensor("DEV-Z1-004-LIGHT", "Tram 4", SensorType.LIGHT, sampleZone, 11.9401, 108.4674);
+        s4.setId(104L);
+
+        when(zoneRepository.findById(1L)).thenReturn(Optional.of(sampleZone));
+        when(sensorRepository.findBySensorCode(anyString())).thenReturn(Optional.empty());
+        when(sensorRepository.findBySensorCode("DEV-Z1-001-TEMP")).thenReturn(Optional.of(s1));
+        when(sensorRepository.findBySensorCode("DEV-Z1-002-HUM")).thenReturn(Optional.of(s2));
+        when(sensorRepository.findBySensorCode("DEV-Z1-003-SOIL")).thenReturn(Optional.of(s3));
+        when(sensorRepository.findBySensorCode("DEV-Z1-004-LIGHT")).thenReturn(Optional.of(s4));
+        when(sensorRepository.findByZoneId(1L)).thenReturn(List.of(s1, s2, s3, s4));
+        when(sensorDataRepository.existsBySensorIdAndRecordedAt(any(), any())).thenReturn(false);
+
+        List<SensorData> capturedSaved = new java.util.ArrayList<>();
+        when(sensorDataRepository.saveAll(anyList())).thenAnswer(inv -> {
+            List<SensorData> arg = inv.getArgument(0);
+            capturedSaved.addAll(arg);
+            return arg;
+        });
+
+        BulkSyncResponse response = sensorDataService.syncBulkData(payload);
+
+        assertEquals(4, response.getTotalReceived());
+        assertEquals(4, response.getTotalSaved());
+        assertEquals(0, response.getTotalDuplicatesSkipped());
+        assertEquals(4, capturedSaved.size());
+        for (SensorData sd : capturedSaved) {
+            assertNotNull(sd.getTemperature());
+            assertNotNull(sd.getHumidity());
+            assertNotNull(sd.getSoilMoisture());
+            assertNotNull(sd.getLight());
+            assertNotNull(sd.getPh());
+        }
+
+        // Verify LatestSensorTelemetryResponse exposes all 5 metrics of each station
+        when(sensorRepository.findAll()).thenReturn(List.of(s1, s2, s3, s4));
+        when(sensorDataRepository.findFirstBySensorIdOrderByRecordedAtDesc(101L)).thenReturn(Optional.of(capturedSaved.get(0)));
+        when(sensorDataRepository.findFirstBySensorIdOrderByRecordedAtDesc(102L)).thenReturn(Optional.of(capturedSaved.get(1)));
+        when(sensorDataRepository.findFirstBySensorIdOrderByRecordedAtDesc(103L)).thenReturn(Optional.of(capturedSaved.get(2)));
+        when(sensorDataRepository.findFirstBySensorIdOrderByRecordedAtDesc(104L)).thenReturn(Optional.of(capturedSaved.get(3)));
+
+        List<LatestSensorTelemetryResponse> latest = sensorDataService.getLatestTelemetryAll();
+        assertEquals(4, latest.size());
+        assertEquals(5.85, latest.get(0).getPh());
+        assertEquals(5.92, latest.get(3).getPh());
+    }
 }
