@@ -90,4 +90,60 @@ class UavFlightSimulatorTest {
         assertTrue(obj.has("flightStatus"));
         assertTrue(obj.has("timestamp"));
     }
+
+    @Test
+    @DisplayName("TC-05: Tien do completedWaypoints va progressPercent tang don dieu, totalWaypoints khong tinh RETURN_HOME")
+    void testMonotonicProgressAndTotalWaypointsExcludesReturnHome() {
+        List<WaypointMissionValidator.WaypointItem> route = UavFlightSimulator.buildZoneWaypoints("UAV-ALPHA-01");
+        UavFlightSimulator sim = new UavFlightSimulator(101L, "UAV-ALPHA-01", "Mission-DaLat-Survey", route);
+        List<UavFlightSimulator.TelemetryData> received = new ArrayList<>();
+
+        sim.simulateFlight(null, "test/topic", true, received::add);
+
+        assertFalse(received.isEmpty());
+        int prevCompleted = 0;
+        double prevProgress = -1.0;
+        for (UavFlightSimulator.TelemetryData frame : received) {
+            assertEquals(4, frame.totalWaypoints, "totalWaypoints chi tinh 4 diem nhiem vu, khong tinh RETURN_HOME");
+            assertNotNull(frame.completedWaypoints);
+            assertNotNull(frame.progressPercent);
+            assertTrue(frame.completedWaypoints >= prevCompleted, "completedWaypoints khong duoc giam");
+            assertTrue(frame.progressPercent >= prevProgress, "progressPercent khong duoc giam");
+            prevCompleted = frame.completedWaypoints;
+            prevProgress = frame.progressPercent;
+        }
+        UavFlightSimulator.TelemetryData last = received.get(received.size() - 1);
+        assertEquals(4, last.completedWaypoints);
+        assertEquals(100.0, last.progressPercent, 0.001);
+        assertEquals("COMPLETED", last.flightStatus);
+    }
+
+    @Test
+    @DisplayName("TC-06: Telemetry Frame #1 duoc publish truoc khi listener thu thap cam bien tai WP1")
+    void testTelemetryPublishedBeforeListenerCollection() {
+        List<String> eventOrder = new ArrayList<>();
+        MqttPublisher recordingPublisher = new MqttPublisher("tcp://mock:1883", "test-order", 1) {
+            @Override
+            public boolean isConnected() {
+                return true;
+            }
+
+            @Override
+            public synchronized void publish(String topic, String payload) {
+                if (eventOrder.size() < 2) {
+                    eventOrder.add("MQTT:" + topic);
+                }
+            }
+        };
+
+        UavFlightSimulator sim = new UavFlightSimulator(
+                202L, "UAV-BETA-02", "Mission-DongNai-Test", UavFlightSimulator.buildZoneWaypoints("UAV-BETA-02"));
+        sim.simulateFlight(recordingPublisher, UavFlightSimulator.TELEMETRY_TOPIC, true, t -> {
+            if (eventOrder.size() < 2) {
+                eventOrder.add("LISTENER:" + t.flightStatus);
+            }
+        });
+
+        assertEquals(List.of("MQTT:" + UavFlightSimulator.TELEMETRY_TOPIC, "LISTENER:TAKEOFF"), eventOrder);
+    }
 }

@@ -2,6 +2,7 @@ package com.smartfarm.backend.service.impl;
 
 import com.smartfarm.backend.dto.request.ThresholdRequest;
 import com.smartfarm.backend.dto.response.ThresholdResponse;
+import com.smartfarm.backend.entity.SensorType;
 import com.smartfarm.backend.entity.Threshold;
 import com.smartfarm.backend.entity.Zone;
 import com.smartfarm.backend.exception.ResourceNotFoundException;
@@ -11,6 +12,7 @@ import com.smartfarm.backend.service.ThresholdService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -29,11 +31,11 @@ public class ThresholdServiceImpl implements ThresholdService {
     @Transactional
     public ThresholdResponse createThreshold(ThresholdRequest request) {
         validateThresholdBands(request.getCriticalMin(), request.getMinValue(), request.getMaxValue(), request.getCriticalMax());
+        validateTimeoutAndBattery(request.getTimeoutSeconds(), request.getBatteryLowThreshold());
 
         Zone zone = zoneRepository.findById(request.getZoneId())
                 .orElseThrow(() -> new ResourceNotFoundException("Zone", "id", request.getZoneId()));
 
-        // Kiểm tra đã tồn tại threshold cho zone + sensorType chưa
         thresholdRepository.findByZoneIdAndSensorType(request.getZoneId(), request.getSensorType())
                 .ifPresent(existing -> {
                     throw new IllegalArgumentException(
@@ -48,6 +50,8 @@ public class ThresholdServiceImpl implements ThresholdService {
         );
         if (request.getCriticalMin() != null) threshold.setCriticalMin(request.getCriticalMin());
         if (request.getCriticalMax() != null) threshold.setCriticalMax(request.getCriticalMax());
+        if (request.getTimeoutSeconds() != null) threshold.setTimeoutSeconds(request.getTimeoutSeconds());
+        if (request.getBatteryLowThreshold() != null) threshold.setBatteryLowThreshold(request.getBatteryLowThreshold());
         if (request.getEnabled() != null) threshold.setEnabled(request.getEnabled());
 
         Threshold saved = thresholdRepository.save(threshold);
@@ -89,11 +93,14 @@ public class ThresholdServiceImpl implements ThresholdService {
         Double newCritMin = request.getCriticalMin() != null ? request.getCriticalMin() : threshold.getCriticalMin();
         Double newCritMax = request.getCriticalMax() != null ? request.getCriticalMax() : threshold.getCriticalMax();
         validateThresholdBands(newCritMin, newMin, newMax, newCritMax);
+        validateTimeoutAndBattery(request.getTimeoutSeconds(), request.getBatteryLowThreshold());
 
         if (request.getMinValue() != null) threshold.setMinValue(request.getMinValue());
         if (request.getMaxValue() != null) threshold.setMaxValue(request.getMaxValue());
         if (request.getCriticalMin() != null) threshold.setCriticalMin(request.getCriticalMin());
         if (request.getCriticalMax() != null) threshold.setCriticalMax(request.getCriticalMax());
+        if (request.getTimeoutSeconds() != null) threshold.setTimeoutSeconds(request.getTimeoutSeconds());
+        if (request.getBatteryLowThreshold() != null) threshold.setBatteryLowThreshold(request.getBatteryLowThreshold());
         if (request.getEnabled() != null) threshold.setEnabled(request.getEnabled());
 
         Threshold updated = thresholdRepository.save(threshold);
@@ -114,26 +121,26 @@ public class ThresholdServiceImpl implements ThresholdService {
         Zone zone = zoneRepository.findById(zoneId)
                 .orElseThrow(() -> new ResourceNotFoundException("Zone", "id", zoneId));
 
-        // Xóa tất cả threshold cũ trong zone
         List<Threshold> existingThresholds = thresholdRepository.findByZoneId(zoneId);
         if (!existingThresholds.isEmpty()) {
             thresholdRepository.deleteAll(existingThresholds);
         }
 
-        // Tạo lại threshold mặc định cho các loại cảm biến chuẩn nông nghiệp
         Object[][] defaults = {
-                { com.smartfarm.backend.entity.SensorType.TEMPERATURE,   10.0, 18.0, 32.0, 40.0 },
-                { com.smartfarm.backend.entity.SensorType.HUMIDITY,      30.0, 50.0, 85.0, 95.0 },
-                { com.smartfarm.backend.entity.SensorType.SOIL_MOISTURE, 20.0, 40.0, 80.0, 95.0 },
-                { com.smartfarm.backend.entity.SensorType.LIGHT,         0.0, 200.0, 80000.0, 100000.0 },
-                { com.smartfarm.backend.entity.SensorType.CO2,           200.0, 350.0, 1000.0, 2000.0 }
+                { SensorType.TEMPERATURE,   10.0, 18.0, 32.0, 40.0 },
+                { SensorType.HUMIDITY,      30.0, 50.0, 85.0, 95.0 },
+                { SensorType.SOIL_MOISTURE, 20.0, 40.0, 80.0, 95.0 },
+                { SensorType.LIGHT,          0.0, 200.0, 80000.0, 100000.0 },
+                { SensorType.PH,             4.5, 5.5, 7.0, 8.0 }
         };
 
-        List<Threshold> newThresholds = new java.util.ArrayList<>();
+        List<Threshold> newThresholds = new ArrayList<>();
         for (Object[] d : defaults) {
-            Threshold t = new Threshold((com.smartfarm.backend.entity.SensorType) d[0], (Double) d[2], (Double) d[3], zone);
+            Threshold t = new Threshold((SensorType) d[0], (Double) d[2], (Double) d[3], zone);
             t.setCriticalMin((Double) d[1]);
             t.setCriticalMax((Double) d[4]);
+            t.setTimeoutSeconds(300);
+            t.setBatteryLowThreshold(20.0);
             t.setEnabled(true);
             newThresholds.add(t);
         }
@@ -157,6 +164,15 @@ public class ThresholdServiceImpl implements ThresholdService {
         }
     }
 
+    private void validateTimeoutAndBattery(Integer timeoutSeconds, Double batteryLowThreshold) {
+        if (timeoutSeconds != null && (timeoutSeconds < 10 || timeoutSeconds > 86400)) {
+            throw new IllegalArgumentException("Thời gian chờ dữ liệu (timeoutSeconds) phải từ 10 đến 86400 giây");
+        }
+        if (batteryLowThreshold != null && (batteryLowThreshold < 1.0 || batteryLowThreshold > 95.0)) {
+            throw new IllegalArgumentException("Ngưỡng pin yếu (batteryLowThreshold) phải từ 1% đến 95%");
+        }
+    }
+
     private ThresholdResponse toResponse(Threshold threshold) {
         Zone zone = threshold.getZone();
         ThresholdResponse resp = new ThresholdResponse(
@@ -171,6 +187,8 @@ public class ThresholdServiceImpl implements ThresholdService {
         );
         resp.setCriticalMin(threshold.getCriticalMin());
         resp.setCriticalMax(threshold.getCriticalMax());
+        resp.setTimeoutSeconds(threshold.getTimeoutSeconds());
+        resp.setBatteryLowThreshold(threshold.getBatteryLowThreshold());
         resp.setEnabled(threshold.getEnabled() != null ? threshold.getEnabled() : true);
         return resp;
     }

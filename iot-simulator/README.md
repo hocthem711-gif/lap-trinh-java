@@ -71,7 +71,16 @@ Mỗi bản tin được sinh ra trên topic `iot/ltj/sensor/zone-{zoneId}/{devi
 .\gradlew.bat build
 ```
 
-### 2. Chế độ 1: Chạy Giả lập Liên tục (`F20 - Online Continuous Mode`)
+### 2. Kiến trúc Thực Tế 2 Tiến Trình Độc Lập: Cụm Cảm Biến Thực Địa (RF) → UAV → MQTT Broker → Backend
+```powershell
+# Terminal 1 — Khởi chạy 12 trạm cảm biến tự hành ngoài thực địa (tự đo lưu Flash SQLite, phát sóng RF tầm ngắn <= 95m, KHÔNG kết nối Broker/Backend):
+.\gradlew.bat run --args="--sensor-nodes 3 19090" --console=plain
+
+# Terminal 2 — Khởi chạy UAV trực trạm chờ lệnh xuất kích từ Web (hoặc bay ngay với --flight-sim), tự thu dữ liệu qua sóng RF và đẩy thuần MQTT lên Broker:
+.\gradlew.bat run --args="--uav-standby UAV-ALPHA-01" --console=plain
+```
+
+### 3. Chạy Giả lập Gateway Cố định Liên tục (`F20 - Fixed Gateway MQTT Mode`)
 ```powershell
 .\gradlew.bat run
 ```

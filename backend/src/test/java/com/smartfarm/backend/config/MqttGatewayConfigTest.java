@@ -105,4 +105,16 @@ class MqttGatewayConfigTest {
         mqttGatewayConfig.handleIncomingMqttMessage("iot/ltj/sync/bulk", bulkMsg);
         verify(sensorDataService, times(1)).syncBulkData(any());
     }
+
+    @Test
+    @DisplayName("LTJ-35: Route UAV RF sensor collection event over MQTT to UavService for SSE broadcast")
+    void testHandleIncomingUavCollectedEvent_RoutesToUavService() {
+        String eventJson = "{\"eventType\":\"UAV_SENSOR_COLLECTED\",\"uavId\":\"UAV-ALPHA-01\",\"sensorCode\":\"DEV-Z1-001\",\"zoneId\":1,\"collectedCount\":3}";
+        MqttMessage msg = new MqttMessage(eventJson.getBytes(StandardCharsets.UTF_8));
+
+        mqttGatewayConfig.handleIncomingMqttMessage("iot/ltj/uav/collected", msg);
+
+        verify(uavService, times(1)).handleSensorCollectionEvent(any());
+        verifyNoInteractions(sensorDataService);
+    }
 }

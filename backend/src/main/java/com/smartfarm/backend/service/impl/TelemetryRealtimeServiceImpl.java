@@ -105,8 +105,10 @@ public class TelemetryRealtimeServiceImpl implements TelemetryRealtimeService {
     private void sendSseEvent(String eventName, Object data) {
         for (SseEmitter emitter : sseEmitters) {
             try {
-                emitter.send(SseEmitter.event().name(eventName).data(data));
-            } catch (IOException e) {
+                synchronized (emitter) {
+                    emitter.send(SseEmitter.event().name(eventName).data(data));
+                }
+            } catch (IOException | IllegalStateException e) {
                 sseEmitters.remove(emitter);
             }
         }

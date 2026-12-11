@@ -243,4 +243,78 @@ class UavMissionServiceTest {
         assertEquals("SESSION-2", result.get(0).getSessionId());
         verify(syncLogRepository, times(1)).findAllByOrderBySyncTimeDesc();
     }
+
+    @Test
+    @DisplayName("LTJ-32: Bảo toàn completedWaypoints/progressPercent tường minh và không vượt quá số waypoint thật")
+    void testIngestTelemetry_RespectsExplicitProgressAndInFlightStatus() {
+        UavTelemetryPayload payload = new UavTelemetryPayload();
+        payload.setMissionId(10L);
+        payload.setUavId("UAV-ALPHA-01");
+        payload.setWaypointIndex(4);
+        payload.setTotalWaypoints(5); // Giả lập payload gửi lớn hơn 4 waypoint thật của mission
+        payload.setCompletedWaypoints(3);
+        payload.setProgressPercent(83.5);
+        payload.setFlightStatus("LANDING");
+        payload.setLatitude(10.8540);
+        payload.setLongitude(106.7800);
+        payload.setBattery(88.0);
+
+        when(uavRepository.findByCode("UAV-ALPHA-01")).thenReturn(Optional.of(mockUav));
+        when(uavRepository.save(any(Uav.class))).thenReturn(mockUav);
+        when(missionRepository.findById(10L)).thenReturn(Optional.of(mockMission));
+        when(missionRepository.save(any(Mission.class))).thenAnswer(i -> i.getArgument(0));
+
+        MissionProgressResponse progress = uavService.ingestRealtimeTelemetry(payload);
+
+        assertNotNull(progress);
+        assertEquals(4, progress.getTotalWaypoints());
+        assertEquals(4, progress.getCurrentWaypointOrder());
+        assertEquals(3, progress.getCompletedWaypoints());
+        assertEquals(83.5, progress.getProgressPercent());
+        assertEquals("FLYING", progress.getStatus());
+        assertEquals("COMPLETED", mockMission.getWaypoints().get(2).getVisitState());
+        assertEquals("ACTIVE", mockMission.getWaypoints().get(3).getVisitState());
+    }
+
+    @Test
+    @DisplayName("LTJ-32: Trạng thái RETURNING và COMPLETED từ Telemetry được đồng bộ chính xác")
+    void testIngestTelemetry_ReturningAndCompletedStatuses() {
+        UavTelemetryPayload returningPayload = new UavTelemetryPayload();
+        returningPayload.setMissionId(10L);
+        returningPayload.setUavId("UAV-ALPHA-01");
+        returningPayload.setWaypointIndex(4);
+        returningPayload.setTotalWaypoints(4);
+        returningPayload.setCompletedWaypoints(4);
+        returningPayload.setProgressPercent(96.0);
+        returningPayload.setFlightStatus("RETURNING");
+        returningPayload.setLatitude(10.8500);
+        returningPayload.setLongitude(106.7700);
+        returningPayload.setBattery(84.0);
+
+        when(uavRepository.findByCode("UAV-ALPHA-01")).thenReturn(Optional.of(mockUav));
+        when(uavRepository.save(any(Uav.class))).thenReturn(mockUav);
+        when(missionRepository.findById(10L)).thenReturn(Optional.of(mockMission));
+        when(missionRepository.save(any(Mission.class))).thenAnswer(i -> i.getArgument(0));
+
+        MissionProgressResponse returningProgress = uavService.ingestRealtimeTelemetry(returningPayload);
+        assertEquals("RETURNING", returningProgress.getStatus());
+        assertEquals(96.0, returningProgress.getProgressPercent());
+
+        UavTelemetryPayload completedPayload = new UavTelemetryPayload();
+        completedPayload.setMissionId(10L);
+        completedPayload.setUavId("UAV-ALPHA-01");
+        completedPayload.setWaypointIndex(4);
+        completedPayload.setTotalWaypoints(4);
+        completedPayload.setCompletedWaypoints(4);
+        completedPayload.setProgressPercent(100.0);
+        completedPayload.setFlightStatus("COMPLETED");
+        completedPayload.setLatitude(10.8450);
+        completedPayload.setLongitude(106.7650);
+        completedPayload.setBattery(83.5);
+
+        MissionProgressResponse completedProgress = uavService.ingestRealtimeTelemetry(completedPayload);
+        assertEquals("COMPLETED", completedProgress.getStatus());
+        assertEquals(4, completedProgress.getCompletedWaypoints());
+        assertEquals(100.0, completedProgress.getProgressPercent());
+    }
 }

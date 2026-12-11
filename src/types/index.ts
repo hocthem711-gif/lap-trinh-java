@@ -32,7 +32,7 @@ export interface Gateway {
 }
 
 // ==================== Sensor ====================
-export type SensorType = 'TEMPERATURE' | 'HUMIDITY' | 'SOIL_MOISTURE' | 'LIGHT' | 'CO2';
+export type SensorType = 'TEMPERATURE' | 'HUMIDITY' | 'SOIL_MOISTURE' | 'LIGHT' | 'PH';
 export type SensorStatus = 'ACTIVE' | 'INACTIVE' | 'ERROR' | 'MAINTENANCE';
 
 export interface SensorNode {
@@ -90,10 +90,10 @@ export interface AuthResponse {
 // ==================== Sensor Type Labels ====================
 export const SENSOR_TYPE_LABELS: Record<SensorType, string> = {
   TEMPERATURE: 'Nhiệt độ',
-  HUMIDITY: 'Độ ẩm',
+  HUMIDITY: 'Độ ẩm KK',
   SOIL_MOISTURE: 'Độ ẩm đất',
   LIGHT: 'Ánh sáng',
-  CO2: 'CO₂',
+  PH: 'Độ pH',
 };
 
 export const SENSOR_TYPE_UNITS: Record<SensorType, string> = {
@@ -101,5 +101,5 @@ export const SENSOR_TYPE_UNITS: Record<SensorType, string> = {
   HUMIDITY: '%',
   SOIL_MOISTURE: '%',
   LIGHT: 'lux',
-  CO2: 'ppm',
+  PH: 'pH',
 };

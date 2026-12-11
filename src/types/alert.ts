@@ -39,6 +39,10 @@ export interface ThresholdRule {
   criticalMin: number;
   /** Ngưỡng nguy hiểm trên (Critical High) */
   criticalMax: number;
+  /** Thời gian chờ dữ liệu tối đa trước khi báo mất kết nối (giây) */
+  timeoutSeconds?: number;
+  /** Ngưỡng cảnh báo pin yếu (%) */
+  batteryLowThreshold?: number;
   /** Bật / tắt kích hoạt Alert Engine cho chỉ số này trong Zone */
   enabled: boolean;
   updatedAt: string;
@@ -52,6 +56,8 @@ export interface ThresholdUpdatePayload {
   maxValue: number;
   criticalMin: number;
   criticalMax: number;
+  timeoutSeconds?: number;
+  batteryLowThreshold?: number;
   enabled: boolean;
 }
 
@@ -181,19 +187,19 @@ export const SENSOR_THRESHOLD_PRESETS: Record<SensorType, SensorThresholdPreset>
     step: 100,
     color: '#f59e0b',
   },
-  CO2: {
-    sensorType: 'CO2',
-    label: 'Nồng độ CO₂',
-    unit: 'ppm',
-    description: 'Giám sát thông gió nhà kính và hiệu suất quang hợp',
-    minValue: 350,
-    maxValue: 1200,
-    criticalMin: 250,
-    criticalMax: 1800,
-    physicalMin: 100,
-    physicalMax: 3000,
-    step: 10,
-    color: '#8b5cf6',
+  PH: {
+    sensorType: 'PH',
+    label: 'Độ pH đất / dung dịch',
+    unit: 'pH',
+    description: 'Kiểm soát độ chua - kiềm của đất và dung dịch dinh dưỡng thủy canh',
+    minValue: 5.5,
+    maxValue: 7.0,
+    criticalMin: 4.5,
+    criticalMax: 8.0,
+    physicalMin: 0,
+    physicalMax: 14,
+    step: 0.1,
+    color: '#06b6d4',
   },
 };
 
@@ -214,6 +220,6 @@ export const ALERT_SOURCE_LABELS: Record<AlertSourceType, string> = {
   HUMIDITY: 'Độ ẩm KK',
   SOIL_MOISTURE: 'Độ ẩm đất',
   LIGHT: 'Ánh sáng',
-  CO2: 'Nồng độ CO₂',
+  PH: 'Độ pH',
   UAV_BATTERY: 'Pin UAV',
 };

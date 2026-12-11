@@ -93,4 +93,12 @@ class SensorDataValidatorTest {
                 SensorType.TEMPERATURE, null, 80.0, LocalDateTime.now());
         assertFalse(result.isValid());
     }
+
+    @Test
+    @DisplayName("Độ pH trong dải 0.0 - 14.0 hợp lệ và ngoài dải phải bị từ chối")
+    void testPhValidation() {
+        assertTrue(validator.validateReading(SensorType.PH, 6.2, 90.0, LocalDateTime.now()).isValid());
+        assertFalse(validator.validateReading(SensorType.PH, -0.5, 90.0, LocalDateTime.now()).isValid());
+        assertFalse(validator.validateReading(SensorType.PH, 14.5, 90.0, LocalDateTime.now()).isValid());
+    }
 }

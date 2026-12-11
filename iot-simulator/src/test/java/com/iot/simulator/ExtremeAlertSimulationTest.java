@@ -74,6 +74,8 @@ class ExtremeAlertSimulationTest {
         assertTrue(obj.has("humidity"));
         assertTrue(obj.has("soilMoisture"));
         assertTrue(obj.has("light"));
+        assertTrue(obj.has("ph"));
+        assertFalse(obj.has("waterLevel"));
         assertTrue(obj.has("batteryLevel"));
         assertTrue(obj.has("status"));
         assertTrue(obj.has("timestamp"));
