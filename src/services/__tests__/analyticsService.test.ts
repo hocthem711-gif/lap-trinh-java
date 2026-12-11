@@ -8,10 +8,13 @@ import {
   buildBucketPlan,
   buildSyncSessionId,
   computeSeriesStats,
+  computeUavZonePacketComparison,
   createSeededRandom,
+  evaluateZoneAnomaly,
   formatDuration,
   roundTo,
 } from '../analyticsService';
+import type { UavSyncSession } from '../../types/analytics';
 import { DEFAULT_API_BASE_URL, normalizeApiBaseUrl } from '../../config/apiConfig';
 
 const HOUR_MS = 3_600_000;
@@ -51,6 +54,13 @@ describe('buildBucketPlan — chia khung thời gian', () => {
   it('7D và 30D → khung theo ngày', () => {
     expect(buildBucketPlan('7D', now)).toMatchObject({ count: 7, bucketMs: DAY_MS, hourly: false });
     expect(buildBucketPlan('30D', now)).toMatchObject({ count: 30, bucketMs: DAY_MS, hourly: false });
+  });
+
+  it('1H → 12 khung 5 phút', () => {
+    const plan = buildBucketPlan('1H', now);
+    expect(plan.count).toBe(12);
+    expect(plan.bucketMs).toBe(5 * 60_000);
+    expect(plan.showMinutes).toBe(true);
   });
 });
 
@@ -104,5 +114,74 @@ describe('normalizeApiBaseUrl — cấu hình VITE_API_BASE_URL', () => {
 
   it('bỏ khoảng trắng và dấu "/" thừa ở cuối', () => {
     expect(normalizeApiBaseUrl(' http://10.0.0.5:8080/api/v1/ ')).toBe('http://10.0.0.5:8080/api/v1');
+  });
+});
+
+describe('computeUavZonePacketComparison — so sánh gói tin UAV theo Zone', () => {
+  const mkSession = (id: number, zoneId: number, status: UavSyncSession['status'], total: number, synced: number): UavSyncSession => ({
+    id,
+    syncSessionId: `SYNC-UAV-00${id}-1700000000`,
+    uavId: `UAV-00${id}`,
+    uavName: `UAV ${id}`,
+    zoneId,
+    zoneName: `Zone ${zoneId}`,
+    flightStartTime: '2026-12-08T10:00:00Z',
+    flightEndTime: '2026-12-08T10:15:00Z',
+    flightDurationSeconds: 900,
+    totalRecords: total,
+    syncedRecords: synced,
+    batchSize: 10,
+    batchCount: Math.ceil(total / 10),
+    status,
+    handshakeAt: '2026-12-08T10:16:00Z',
+    lastBatchAt: '2026-12-08T10:16:30Z',
+    completedAt: status === 'COMPLETED' ? '2026-12-08T10:17:00Z' : null,
+    failedStep: null,
+    errorMessage: null,
+    records: [],
+  });
+
+  it('tổng hợp đúng số phiên, bản ghi, lô và tỷ lệ thành công theo zoneId', () => {
+    const sessions = [
+      mkSession(1, 1, 'COMPLETED', 30, 30),
+      mkSession(2, 1, 'PARTIAL', 20, 10),
+      mkSession(3, 2, 'COMPLETED', 40, 40),
+    ];
+    const z1 = computeUavZonePacketComparison(sessions, 1, 'Zone 1');
+    expect(z1.totalSessions).toBe(2);
+    expect(z1.completedSessions).toBe(1);
+    expect(z1.partialSessions).toBe(1);
+    expect(z1.totalRecords).toBe(50);
+    expect(z1.syncedRecords).toBe(40);
+    expect(z1.pendingRecords).toBe(10);
+    expect(z1.totalBatches).toBe(5);
+    expect(z1.successRate).toBe(80);
+  });
+
+  it('trả về toàn 0 khi zone chưa có phiên sync nào', () => {
+    const empty = computeUavZonePacketComparison([], 99, 'Zone 99');
+    expect(empty.totalSessions).toBe(0);
+    expect(empty.successRate).toBe(0);
+    expect(empty.latestSyncAt).toBeNull();
+  });
+});
+
+describe('evaluateZoneAnomaly — phát hiện chênh lệch bất thường giữa các Zone (F07)', () => {
+  it('cảnh báo bất thường khi chênh lệch nhiệt độ >= 3.0°C', () => {
+    const res = evaluateZoneAnomaly('temperature', [
+      { zoneName: 'Zone A', stats: { avg: 26.2, min: 24, max: 28, latest: 26, count: 10 } },
+      { zoneName: 'Zone B', stats: { avg: 30.1, min: 28, max: 32, latest: 30, count: 10 } },
+    ]);
+    expect(res.isAnomaly).toBe(true);
+    expect(res.spread).toBe(3.9);
+  });
+
+  it('báo ổn định khi chênh lệch nằm dưới ngưỡng', () => {
+    const res = evaluateZoneAnomaly('temperature', [
+      { zoneName: 'Zone A', stats: { avg: 26.5, min: 25, max: 28, latest: 26.5, count: 10 } },
+      { zoneName: 'Zone B', stats: { avg: 27.8, min: 26, max: 29, latest: 27.8, count: 10 } },
+    ]);
+    expect(res.isAnomaly).toBe(false);
+    expect(res.spread).toBe(1.3);
   });
 });

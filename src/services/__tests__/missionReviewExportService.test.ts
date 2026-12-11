@@ -4,13 +4,18 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  buildPacketRowsFromReceivedLog,
   calculateHaversineDistanceMeters,
   calculateOverallMissionScore,
   determineQualityGrade,
   escapeXml,
   sanitizeSpreadsheetCell,
+  selectNewestZoneSensorRows,
 } from '../missionReviewExportService';
-import type { MissionReviewRubricScores } from '../../types/missionReviewExport';
+import type {
+  MissionReviewRubricScores,
+  NormalizedExportRow,
+} from '../../types/missionReviewExport';
 
 const rubric = (score: number): MissionReviewRubricScores => ({
   flightPathAccuracy: score,
@@ -78,5 +83,108 @@ describe('escapeXml — mã hóa ký tự đặc biệt cho SpreadsheetML', () =
     expect(escapeXml(`<a href="x">&'</a>`)).toBe(
       '&lt;a href=&quot;x&quot;&gt;&amp;&apos;&lt;/a&gt;'
     );
+  });
+});
+
+describe('selectNewestZoneSensorRows — ưu tiên dữ liệu cảm biến mới nhất thay vì cache cũ', () => {
+  const makeSensorRow = (
+    id: string,
+    timestamp: string,
+    hasData: number = 1
+  ): NormalizedExportRow => ({
+    id,
+    datasetType: 'SENSOR_TELEMETRY',
+    timestamp,
+    zoneName: 'Khu Vực 1 - Đà Lạt (Lâm Đồng)',
+    sourceCode: 'DEV-Z1-001',
+    categoryLabel: 'Gói tin 5 chỉ số',
+    primaryMetric: '20.0°C',
+    secondaryMetric: 'Pin 92%',
+    statusLabel: 'An toàn (NORMAL)',
+    severityLevel: 'NORMAL',
+    gpsCoordinates: '11.93860, 108.46500',
+    operatorOrNote: 'Thu thập qua UAV-ALPHA-01',
+    rawValues: {
+      zoneTag: 'ZONE-A',
+      zoneId: 1,
+      hasData,
+    },
+  });
+
+  it('chọn dữ liệu live/fresh 23:09 thay vì dữ liệu cache cũ 20:17', () => {
+    const staleCached = [makeSensorRow('OLD-1', '2026-12-10 20:17:17', 1)];
+    const liveSensors = [makeSensorRow('LIVE-1', '2026-12-10 23:09:19', 1)];
+    const freshBackend: NormalizedExportRow[] = [];
+
+    const selected = selectNewestZoneSensorRows([
+      freshBackend,
+      liveSensors,
+      staleCached,
+    ]);
+    expect(selected).toHaveLength(1);
+    expect(selected[0].id).toBe('LIVE-1');
+    expect(selected[0].timestamp).toBe('2026-12-10 23:09:19');
+  });
+
+  it('ưu tiên dữ liệu đã thu thập (hasData=1) hơn dữ liệu rỗng (hasData=0)', () => {
+    const emptyLive = [makeSensorRow('EMPTY-1', '2026-12-10 23:10:00', 0)];
+    const freshBackend = [makeSensorRow('REAL-1', '2026-12-10 23:09:19', 1)];
+
+    const selected = selectNewestZoneSensorRows([emptyLive, freshBackend]);
+    expect(selected[0].id).toBe('REAL-1');
+  });
+});
+
+describe('buildPacketRowsFromReceivedLog — ghi nhận đúng giờ YYYY-MM-DD HH:mm:ss & đủ 5 chỉ số từng gói tin', () => {
+  it('sắp xếp gói tin theo đúng thứ tự thời gian nhận và giữ nguyên 5 chỉ số riêng biệt của từng trạm', () => {
+    const rows = buildPacketRowsFromReceivedLog([
+      {
+        packetId: 'PKT-2',
+        uavId: 'UAV-BETA-02',
+        zoneId: 2,
+        zoneName: 'Khu Vực 2 - Đồng Nai (Đông Nam Bộ)',
+        stationCode: 'DEV-Z2-002',
+        sensorCode: 'DEV-Z2-002',
+        receivedAt: '2026-12-10 23:50:18',
+        temperature: 31.2,
+        humidity: 62.1,
+        soilMoisture: 72.7,
+        light: 25,
+        ph: 6.41,
+        batteryLevel: 90,
+        status: 'NORMAL',
+        latitude: 10.9348,
+        longitude: 107.2323,
+      },
+      {
+        packetId: 'PKT-1',
+        uavId: 'UAV-BETA-02',
+        zoneId: 2,
+        zoneName: 'Khu Vực 2 - Đồng Nai (Đông Nam Bộ)',
+        stationCode: 'DEV-Z2-001',
+        sensorCode: 'DEV-Z2-001',
+        receivedAt: '2026-12-10 23:50:05',
+        temperature: 30.8,
+        humidity: 62.6,
+        soilMoisture: 71.3,
+        light: 23,
+        ph: 6.32,
+        batteryLevel: 91,
+        status: 'NORMAL',
+        latitude: 10.9334,
+        longitude: 107.2323,
+      },
+    ]);
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0].sourceCode).toBe('DEV-Z2-001');
+    expect(rows[0].timestamp).toBe('2026-12-10 23:50:05');
+    expect(rows[0].rawValues?.temperature).toBe(30.8);
+    expect(rows[0].rawValues?.ph).toBe(6.32);
+
+    expect(rows[1].sourceCode).toBe('DEV-Z2-002');
+    expect(rows[1].timestamp).toBe('2026-12-10 23:50:18');
+    expect(rows[1].rawValues?.temperature).toBe(31.2);
+    expect(rows[1].rawValues?.ph).toBe(6.41);
   });
 });

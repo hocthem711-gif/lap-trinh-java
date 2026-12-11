@@ -26,6 +26,8 @@ export type FlightMonitorStatus =
   | 'RETURNING'
   | 'COLLECTION_ERROR'
   | 'STANDBY'
+  | 'ABORTED'
+  | 'EXPIRED'
   | 'COMPLETED';
 
 export const FLIGHT_STATUS_CONFIG: Record<
@@ -66,6 +68,20 @@ export const FLIGHT_STATUS_CONFIG: Record<
     color: '#6366f1',
     dotColor: '#818cf8',
   },
+  ABORTED: {
+    label: 'Tạm hoãn — Chờ khắc phục',
+    shortDesc: 'Người trực trạm đã tạm hoãn chuyến bay để xử lý sự cố thực địa',
+    badgeClass: 'status-aborted',
+    color: '#dc2626',
+    dotColor: '#f87171',
+  },
+  EXPIRED: {
+    label: 'Hết hạn lệnh (Quá SLA)',
+    shortDesc: 'Lệnh xuất kích đã quá thời hạn chờ nhận (10 phút) hoặc xử lý (45 phút)',
+    badgeClass: 'status-expired',
+    color: '#64748b',
+    dotColor: '#94a3b8',
+  },
   COMPLETED: {
     label: 'Hoàn thành nhiệm vụ',
     shortDesc: 'Đã bay qua toàn bộ Waypoints và hạ cánh an toàn tại trạm',
@@ -90,6 +106,30 @@ export interface FlightWaypointNode {
   reachedAt: string | null;
   collectedPackets: number;
   errorPackets: number;
+}
+
+/**
+ * Bản ghi nhật ký 1 gói tin cảm biến mà UAV nhận được trong chuyến bay,
+ * lưu chính xác năm-tháng-ngày giờ:phút:giây (YYYY-MM-DD HH:mm:ss) và đủ 5 chỉ số đo thực tế.
+ */
+export interface FlightReceivedPacketEntry {
+  packetId: string;
+  missionId?: number;
+  uavId: string;
+  zoneId: number;
+  zoneName: string;
+  stationCode: string;
+  sensorCode: string;
+  receivedAt: string; // YYYY-MM-DD HH:mm:ss (giờ địa phương)
+  temperature: number | null;
+  humidity: number | null;
+  soilMoisture: number | null;
+  light: number | null;
+  ph: number | null;
+  batteryLevel: number | null;
+  status: string;
+  latitude: number;
+  longitude: number;
 }
 
 // ==================== 3. TELEMETRY CHUYẾN BAY TRỰC TIẾP (UAV LIVE TELEMETRY) ====================
@@ -128,6 +168,16 @@ export interface UavFlightSession {
   packetsCollected: number;      // Tổng gói dữ liệu cảm biến thu thập được
   packetErrors: number;          // Số gói dữ liệu bị lỗi CRC / Timeout
   errorReason: string | null;    // Mô tả chi tiết nếu trạng thái là COLLECTION_ERROR
+  backendStatus?: string;        // Trạng thái gốc từ Backend: CREATED, DISPATCHED, QUEUED, ABORTED...
+  fieldConfirmed?: boolean;      // true nếu người trực hiện trường đã xác nhận an toàn
+  requestedByRole?: string | null;
+  abortReason?: string | null;
+  estimatedFixMinutes?: number | null;
+  abortedAt?: string | null;
+  dispatchedAt?: string | null;
+  fieldAckAt?: string | null;
+  dispatchExpiresAt?: string | null;
+  expireReason?: string | null;
   startedAt: string;
   lastTelemetryAt: string;
   waypoints: FlightWaypointNode[];

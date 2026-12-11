@@ -8,7 +8,13 @@ import {
   calculateHaversineMeters,
   formatFlightTime,
   interpolateCoordinate,
+  normalizeMissionNote,
 } from '../flightMonitorService';
+import {
+  FLIGHT_STATUS_CONFIG,
+  MISSION_NOTE_CATEGORY_LABELS,
+  MISSION_NOTE_PRIORITY_LABELS,
+} from '../../types/flightMonitor';
 
 describe('calculateHaversineMeters — khoảng cách mặt cầu (mét)', () => {
   it('trả về 0 khi 2 điểm trùng nhau', () => {
@@ -61,5 +67,28 @@ describe('formatFlightTime — định dạng mm:ss', () => {
 
   it('giá trị âm được đưa về 00:00', () => {
     expect(formatFlightTime(-5)).toBe('00:00');
+  });
+});
+
+describe('normalizeMissionNote — chuẩn hóa priority/category/status từ Backend', () => {
+  it('ánh xạ các priority/category ngoài enum frontend về giá trị hợp lệ có nhãn hiển thị', () => {
+    const note = normalizeMissionNote({
+      id: 99,
+      priority: 'HIGH' as never,
+      category: 'GENERAL' as never,
+      flightStatusAtNote: 'CREATED' as never,
+    });
+    expect(note.priority).toBe('IMPORTANT');
+    expect(note.category).toBe('OBSERVATION');
+    expect(note.flightStatusAtNote).toBe('STANDBY');
+    expect(MISSION_NOTE_PRIORITY_LABELS[note.priority].badgeClass).toBeTruthy();
+    expect(MISSION_NOTE_CATEGORY_LABELS[note.category].badgeClass).toBeTruthy();
+    expect(FLIGHT_STATUS_CONFIG[note.flightStatusAtNote].badgeClass).toBeTruthy();
+  });
+
+  it('ánh xạ CRITICAL sang URGENT', () => {
+    const note = normalizeMissionNote({ priority: 'CRITICAL' as never });
+    expect(note.priority).toBe('URGENT');
+    expect(MISSION_NOTE_PRIORITY_LABELS[note.priority].badgeClass).toBe('prio-urgent');
   });
 });
