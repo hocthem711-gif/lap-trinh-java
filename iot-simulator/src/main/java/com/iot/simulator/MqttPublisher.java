@@ -16,7 +16,7 @@ import java.nio.charset.StandardCharsets;
  */
 public class MqttPublisher {
 
-    private MqttAsyncClient client;
+    private volatile MqttAsyncClient client;
     private final String brokerUrl;
     private final String clientId;
     private final int qos;
@@ -35,13 +35,24 @@ public class MqttPublisher {
     }
 
     /**
-     * Kết nối tới MQTT Broker.
+     * Kết nối tới MQTT Broker (an toàn đa luồng khi nhiều UAV bay đồng thời).
      *
      * @throws MqttException nếu kết nối thất bại
      */
-    public void connect() throws MqttException {
+    public synchronized void connect() throws MqttException {
+        if (client != null && client.isConnected()) {
+            return;
+        }
+        if (client != null) {
+            try {
+                client.close();
+            } catch (Exception ignored) {
+            }
+            client = null;
+        }
+
         MemoryPersistence persistence = new MemoryPersistence();
-        client = new MqttAsyncClient(brokerUrl, clientId, persistence);
+        MqttAsyncClient newClient = new MqttAsyncClient(brokerUrl, clientId, persistence);
 
         MqttConnectOptions options = new MqttConnectOptions();
         options.setCleanSession(true);
@@ -51,8 +62,9 @@ public class MqttPublisher {
         options.setMaxInflight(200);          // Cho phép tối đa 200 gói tin QoS 1 đang bay đồng thời
 
         System.out.println(">> Connecting to Broker: " + brokerUrl + " ...");
-        IMqttToken connectToken = client.connect(options);
+        IMqttToken connectToken = newClient.connect(options);
         connectToken.waitForCompletion(10_000);
+        client = newClient;
         System.out.println(">> Connected successfully!");
     }
 
@@ -130,7 +142,7 @@ public class MqttPublisher {
     /**
      * Ngắt kết nối khỏi Broker.
      */
-    public void disconnect() {
+    public synchronized void disconnect() {
         try {
             if (client != null && client.isConnected()) {
                 IMqttToken disconnectToken = client.disconnect();

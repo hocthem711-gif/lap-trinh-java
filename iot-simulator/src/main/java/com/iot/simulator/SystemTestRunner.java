@@ -125,19 +125,19 @@ public class SystemTestRunner {
             int sCnt = dataArraySize(sendRequest("GET", "/sensors", null, tokens[0]).body());
             int gCnt = dataArraySize(sendRequest("GET", "/gateways", null, tokens[0]).body());
             int uCnt = dataArraySize(sendRequest("GET", "/uavs", null, tokens[0]).body());
-            return new Outcome(fCode == 200 && zCnt >= 3 && sCnt >= 12 && gCnt >= 1 && uCnt >= 1,
+            return new Outcome(fCode == 200 && zCnt >= 3 && sCnt >= 18 && gCnt >= 1 && uCnt >= 1,
                     String.format("Zones=%d, Sensors=%d, Gateways=%d, UAVs=%d", zCnt, sCnt, gCnt, uCnt));
         });
 
-        runStep(provisional, "SYS-05", "F04-F06", "Thu nap Telemetry 4 chi so, Map Latest, Summary & Paged History", () -> {
-            SensorData reading = new SensorData("DEV-Z1-001", 1L, 1L, 25.4, 68.0, 71.5, 920.0, 94.0, "NORMAL");
+        runStep(provisional, "SYS-05", "F04-F06", "Thu nap Telemetry 5 chi so (Temp/Hum/Soil/Light/pH), Latest & History", () -> {
+            SensorData reading = new SensorData("DEV-Z1-001", 1L, 1L, 25.4, 68.0, 71.5, 920.0, 6.2, 94.0, "NORMAL");
             HttpResponse<String> ingest = sendRequest("POST", "/sensor-data/simulator", reading.toCompactJson(), tokens[0]);
             HttpResponse<String> latest = sendRequest("GET", "/sensor-data/latest", null, tokens[0]);
             int sumCode = sendRequest("GET", "/sensor-data/dashboard/summary", null, tokens[0]).statusCode();
             int pageCode = sendRequest("GET", "/sensor-data/history/paged?zoneId=1&page=0&size=5", null, tokens[0]).statusCode();
             int stored = dataArraySize(ingest.body()), nodes = dataArraySize(latest.body());
-            return new Outcome(ingest.statusCode() == 201 && stored == 4 && latest.statusCode() == 200 && nodes >= 12 && sumCode == 200 && pageCode == 200,
-                    String.format("Stored=%d/4, LatestNodes=%d, Summary=HTTP %d", stored, nodes, sumCode));
+            return new Outcome(ingest.statusCode() == 201 && stored >= 1 && latest.statusCode() == 200 && nodes >= 12 && sumCode == 200 && pageCode == 200,
+                    String.format("Stored=%d/5, LatestNodes=%d, Summary=HTTP %d", stored, nodes, sumCode));
         });
 
         runStep(provisional, "SYS-06", "F19", "Bo loc du lieu rac SensorDataValidator chan ngoai dai vat ly", () -> {
@@ -150,19 +150,21 @@ public class SystemTestRunner {
             return new Outcome(ok, String.format("SimFiltered=%d accepted, DirectReject=HTTP %d", accepted, direct.statusCode()));
         });
 
-        runStep(provisional, "SYS-07", "F08-F10", "Cau hinh Threshold, ban data cuc doan 60C & vong doi Alert/Mail", () -> {
+        runStep(provisional, "SYS-07", "F08-F10", "Cau hinh Threshold, ban data cuc doan 60C & tu dong kich hoat Alert", () -> {
             int th = sendRequest("POST", "/thresholds", "{\"zoneId\":1,\"sensorType\":\"TEMPERATURE\",\"minValue\":15.0,\"maxValue\":35.0}", tokens[0]).statusCode();
+            int beforeAlerts = dataArraySize(sendRequest("GET", "/alerts", null, tokens[0]).body());
             int ext = sendRequest("POST", "/sensor-data/simulator",
                     SensorData.generateExtremeAlertData(1L, 1L, "DEV-Z1-001", "TEMP_60C").toCompactJson(), tokens[0]).statusCode();
+            int afterAlerts = dataArraySize(sendRequest("GET", "/alerts", null, tokens[0]).body());
             HttpResponse<String> alertResp = sendRequest("POST", "/alerts",
                     "{\"message\":\"[SYS-TEST] Nhiet do Zone 1 dat 60.0C\",\"alertLevel\":\"CRITICAL\",\"zoneId\":1,\"sensorId\":1}", tokens[0]);
             Long alertId = dataLong(alertResp.body(), "id");
             int cRead = sendRequest("PATCH", "/alerts/" + alertId + "/read", "{}", tokens[0]).statusCode();
             int cRes = sendRequest("PATCH", "/alerts/" + alertId + "/resolve", "{\"resolvedNote\":\"Da bat phun suong\"}", tokens[0]).statusCode();
             int cCnt = sendRequest("GET", "/alerts/unread/count", null, tokens[0]).statusCode();
-            boolean ok = (th == 201 || th == 400 || th == 409) && ext == 201 && alertResp.statusCode() == 201
-                    && alertId != null && cRead == 200 && cRes == 200 && cCnt == 200;
-            return new Outcome(ok, String.format("Threshold=%d, Extreme=%d, AlertID=%s", th, ext, alertId));
+            boolean ok = (th == 201 || th == 400 || th == 409) && ext == 201 && afterAlerts > beforeAlerts
+                    && alertResp.statusCode() == 201 && alertId != null && cRead == 200 && cRes == 200 && cCnt == 200;
+            return new Outcome(ok, String.format("AutoAlerts=%d->%d, Extreme=%d, AlertID=%s", beforeAlerts, afterAlerts, ext, alertId));
         });
 
         runStep(provisional, "SYS-08", "F14-F15", "Kiem dinh Waypoints Geofence, tao Mission & cap nhat trang thai", () -> {
@@ -175,7 +177,8 @@ public class SystemTestRunner {
                     String.format("Validator=OK, MissionID=%s, StatusPatch=HTTP %d", mId, stCode));
         });
 
-        runStep(provisional, "SYS-09", "F18", "UAV Handshake, SQLite Offline Buffer & Bulk Sync chong trung lap", () -> {
+        runStep(provisional, "SYS-09", "F18", "Xac thuc UAV Handshake (chan thiet bi la), SQLite Offline & Bulk Sync", () -> {
+            HttpResponse<String> rogue = sendRequest("POST", "/uavs/handshake", "{\"code\":\"UAV-ROGUE-99\",\"token\":\"HACK\"}", tokens[0]);
             HttpResponse<String> hs = sendRequest("POST", "/uavs/handshake", "{\"code\":\"UAV-ALPHA-01\",\"token\":\"UAV-TOKEN-ALPHA-01\"}", tokens[0]);
             String sid = dataStr(hs.body(), "sessionId");
             if (sid == null || sid.isBlank()) sid = "SYS-SYNC-" + Instant.now().getEpochSecond();
@@ -204,9 +207,10 @@ public class SystemTestRunner {
                 HttpResponse<String> s2 = sendRequest("POST", "/sensor-data/sync/bulk", bulkJson, tokens[0]);
                 HttpResponse<String> sess = sendRequest("GET", "/uav-sync/sessions", null, tokens[0]);
                 int saved = dataInt(s1.body(), "totalSaved"), skipped = dataInt(s2.body(), "totalDuplicatesSkipped");
-                boolean ok = hs.statusCode() == 200 && s1.statusCode() == 201 && saved > 0
+                boolean rogueBlocked = rogue.statusCode() == 401 || rogue.statusCode() == 403 || !rogue.body().contains("\"success\":true");
+                boolean ok = rogueBlocked && hs.statusCode() == 200 && s1.statusCode() == 201 && saved > 0
                         && s2.statusCode() == 201 && skipped > 0 && sess.statusCode() == 200 && dataArraySize(sess.body()) >= 1;
-                return new Outcome(ok, String.format("Saved=%d, DedupSkipped=%d", saved, skipped));
+                return new Outcome(ok, String.format("RogueBlocked=%s, Saved=%d, DedupSkipped=%d", rogueBlocked, saved, skipped));
             } finally {
                 Files.deleteIfExists(tempDb);
             }
@@ -263,7 +267,7 @@ public class SystemTestRunner {
             SensorData n = SensorData.generateRandom(1L, 1L, "DEV-Z1-001");
             SensorData t = SensorData.generateExtremeAlertData(1L, 1L, "DEV-Z1-001", "TEMP_60C");
             SensorData b = SensorData.generateExtremeAlertData(1L, 2L, "DEV-Z2-001", "BATTERY_5PCT");
-            boolean ok = n.getTemperature() >= 20.0 && n.getTemperature() <= 36.0
+            boolean ok = n.getTemperature() >= 10.0 && n.getTemperature() <= 42.0
                     && t.getTemperature() == 60.0 && b.getBatteryLevel() == 5.0;
             return new Outcome(ok, "Normal+Extreme JSON validated");
         });

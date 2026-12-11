@@ -46,7 +46,8 @@ class SystemTestingSuiteTest {
         assertEquals("ANOMALY", anomaly.getStatus());
         boolean outOfPhysicalBounds = anomaly.getTemperature() > 60.0
                 || anomaly.getHumidity() > 100.0
-                || anomaly.getSoilMoisture() < 0.0;
+                || anomaly.getSoilMoisture() < 0.0
+                || (anomaly.getPh() != null && (anomaly.getPh() < 0.0 || anomaly.getPh() > 14.0));
         assertTrue(outOfPhysicalBounds, "Dữ liệu nhiễu F19 phải nằm ngoài dải vật lý hợp lệ");
 
         SensorData extremeDual = SensorData.generateExtremeAlertData(1L, 3L, "DEV-Z3-001", "DUAL_CRITICAL");

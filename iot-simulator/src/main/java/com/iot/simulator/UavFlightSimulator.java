@@ -14,13 +14,17 @@ public class UavFlightSimulator {
     public static final String DEFAULT_UAV_ID = "UAV-ALPHA-01";
     public static final String DEFAULT_MISSION_NAME = "Mission-KhuA-Demo";
     public static final String TELEMETRY_TOPIC = "iot/ltj/uav/telemetry";
+    public static final String COLLECTION_EVENT_TOPIC = "iot/ltj/uav/collected";
     public static final double BATTERY_DRAIN_PER_MINUTE = 0.35; // 0.35%/phút
 
     private static final Gson GSON = new Gson();
 
     public static class TelemetryData {
+        public Long missionId;
         public String uavId, missionName, currentSegment, flightStatus;
         public int waypointIndex, totalWaypoints;
+        public Integer completedWaypoints;
+        public Double progressPercent;
         public double latitude, longitude, altitude, speed, battery, headingDeg;
         public long timestamp;
 
@@ -34,14 +38,20 @@ public class UavFlightSimulator {
         }
     }
 
+    private final Long missionId;
     private final String uavId, missionName;
     private final List<WaypointMissionValidator.WaypointItem> waypoints;
 
     public UavFlightSimulator() {
-        this(DEFAULT_UAV_ID, DEFAULT_MISSION_NAME, buildDefaultPresetWaypoints());
+        this(null, DEFAULT_UAV_ID, DEFAULT_MISSION_NAME, buildDefaultPresetWaypoints());
     }
 
     public UavFlightSimulator(String uavId, String missionName, List<WaypointMissionValidator.WaypointItem> waypoints) {
+        this(null, uavId, missionName, waypoints);
+    }
+
+    public UavFlightSimulator(Long missionId, String uavId, String missionName, List<WaypointMissionValidator.WaypointItem> waypoints) {
+        this.missionId = missionId;
         this.uavId = uavId;
         this.missionName = missionName;
         this.waypoints = (waypoints != null && !waypoints.isEmpty()) ? waypoints : buildDefaultPresetWaypoints();
@@ -57,31 +67,30 @@ public class UavFlightSimulator {
         );
     }
 
-    /** Nạp lộ trình bay thực tế của từng UAV trên bản đồ Đà Lạt (Zone A, B, C) kèm chặng Về trạm WP1 */
+    /** Nạp lộ trình bay thực tế của từng UAV trên 3 vùng canh tác (Đà Lạt, Đồng Nai, Sơn La) kèm chặng Về trạm WP1 */
     public static List<WaypointMissionValidator.WaypointItem> buildZoneWaypoints(String uavCode) {
         String code = (uavCode != null) ? uavCode.trim().toUpperCase() : "";
         return switch (code) {
-            case "UAV-002" -> List.of(
-                makeWp(1, 11.9374, 108.4654, 35.0, 9.0, "TAKEOFF"),
-                makeWp(2, 11.9383, 108.4658, 50.0, 9.5, "NORMAL"),
-                makeWp(3, 11.9382, 108.4676, 55.0, 9.5, "HOVER"),
-                makeWp(4, 11.9373, 108.4673, 25.0, 6.0, "LANDING"),
-                makeWp(5, 11.9374, 108.4654, 20.0, 9.5, "RETURN_HOME")
+            case "UAV-BETA-02", "UAV-002" -> List.of(
+                makeWp(1, 10.9334, 107.2319, 35.0, 9.0, "TAKEOFF"),
+                makeWp(2, 10.9376, 107.2319, 50.0, 9.5, "NORMAL"),
+                makeWp(3, 10.9376, 107.2328, 50.0, 9.0, "HOVER"),
+                makeWp(4, 10.9334, 107.2328, 25.0, 6.0, "LANDING"),
+                makeWp(5, 10.9334, 107.2319, 20.0, 9.0, "RETURN_HOME")
             );
-            case "UAV-003" -> List.of(
-                makeWp(1, 11.9354, 108.4654, 30.0, 8.0, "TAKEOFF"),
-                makeWp(2, 11.9363, 108.4658, 45.0, 8.0, "NORMAL"),
-                makeWp(3, 11.9362, 108.4678, 50.0, 7.5, "HOVER"),
-                makeWp(4, 11.9353, 108.4676, 25.0, 5.0, "LANDING"),
-                makeWp(5, 11.9354, 108.4654, 20.0, 8.5, "RETURN_HOME")
+            case "UAV-GAMMA-03", "UAV-003" -> List.of(
+                makeWp(1, 20.8300, 104.6437, 30.0, 7.5, "TAKEOFF"),
+                makeWp(2, 20.8279, 104.6444, 45.0, 8.0, "NORMAL"),
+                makeWp(3, 20.8282, 104.6454, 50.0, 8.0, "HOVER"),
+                makeWp(4, 20.8302, 104.6448, 25.0, 5.0, "LANDING"),
+                makeWp(5, 20.8300, 104.6437, 20.0, 8.0, "RETURN_HOME")
             );
-            case "UAV-001" -> List.of(
+            case "UAV-ALPHA-01", "UAV-001" -> List.of(
                 makeWp(1, 11.9389, 108.4654, 30.0, 8.0, "TAKEOFF"),
                 makeWp(2, 11.9402, 108.4658, 48.0, 8.5, "NORMAL"),
                 makeWp(3, 11.9401, 108.4676, 50.0, 8.5, "HOVER"),
-                makeWp(4, 11.9392, 108.4678, 45.0, 8.0, "NORMAL"),
-                makeWp(5, 11.9390, 108.4664, 25.0, 7.0, "NORMAL"),
-                makeWp(6, 11.9389, 108.4654, 20.0, 8.5, "RETURN_HOME")
+                makeWp(4, 11.9390, 108.4672, 25.0, 6.5, "LANDING"),
+                makeWp(5, 11.9389, 108.4654, 20.0, 8.5, "RETURN_HOME")
             );
             default -> buildDefaultPresetWaypoints();
         };
@@ -113,6 +122,16 @@ public class UavFlightSimulator {
         int packetCount = 0;
         long startTime = System.currentTimeMillis();
 
+        int missionWaypointCount = (int) waypoints.stream()
+                .filter(w -> !"RETURN_HOME".equalsIgnoreCase(w.type))
+                .count();
+        if (missionWaypointCount <= 0) {
+            missionWaypointCount = waypoints.size();
+        }
+        boolean hasReturnHomeLeg = waypoints.stream()
+                .anyMatch(w -> "RETURN_HOME".equalsIgnoreCase(w.type));
+        int outboundSegments = Math.max(1, missionWaypointCount - 1);
+
         for (int i = 0; i < waypoints.size() - 1; i++) {
             WaypointMissionValidator.WaypointItem from = waypoints.get(i);
             WaypointMissionValidator.WaypointItem to = waypoints.get(i + 1);
@@ -122,18 +141,36 @@ public class UavFlightSimulator {
             boolean isReturnHomeLeg = "RETURN_HOME".equalsIgnoreCase(to.type);
             String status = isReturnHomeLeg ? "RETURNING"
                     : ((i == 0) ? "TAKEOFF" : ((i == waypoints.size() - 2) ? "LANDING" : "IN_FLIGHT"));
+            int startStep = (i == 0 || isFastMode) ? 0 : 1;
 
-            for (int s = 0; s <= steps; s++) {
+            for (int s = startStep; s <= steps; s++) {
                 double alpha = (double) s / (double) steps;
                 boolean isFinalTouchdown = (s == steps && i == waypoints.size() - 2);
                 TelemetryData t = new TelemetryData();
+                t.missionId = this.missionId;
                 t.uavId = this.uavId;
                 t.missionName = this.missionName;
                 t.currentSegment = isReturnHomeLeg
                         ? String.format("WP%d -> HOME(WP1)", from.order)
                         : String.format("WP%d -> WP%d", from.order, to.order);
-                t.waypointIndex = to.order;
-                t.totalWaypoints = (isReturnHomeLeg && !isFinalTouchdown) ? (waypoints.size() + 1) : waypoints.size();
+                t.waypointIndex = isReturnHomeLeg ? missionWaypointCount : to.order;
+                t.totalWaypoints = missionWaypointCount;
+                if (isFinalTouchdown || isReturnHomeLeg) {
+                    t.completedWaypoints = missionWaypointCount;
+                } else if (s == steps) {
+                    t.completedWaypoints = Math.min(missionWaypointCount, to.order);
+                } else {
+                    t.completedWaypoints = Math.max(1, Math.min(missionWaypointCount, from.order));
+                }
+                if (isFinalTouchdown) {
+                    t.progressPercent = 100.0;
+                } else if (isReturnHomeLeg) {
+                    t.progressPercent = Math.min(99.0, Math.round((95.0 + alpha * 4.0) * 10.0) / 10.0);
+                } else {
+                    double maxOutboundPct = hasReturnHomeLeg ? 95.0 : 100.0;
+                    double rawPct = ((i + alpha) / (double) outboundSegments) * maxOutboundPct;
+                    t.progressPercent = Math.min(hasReturnHomeLeg ? 95.0 : 99.9, Math.round(rawPct * 10.0) / 10.0);
+                }
                 t.latitude = Math.round(lerp(from.latitude, to.latitude, alpha) * 1e6) / 1e6;
                 t.longitude = Math.round(lerp(from.longitude, to.longitude, alpha) * 1e6) / 1e6;
                 t.altitude = Math.round(lerp(from.altitude, to.altitude, alpha) * 10.0) / 10.0;

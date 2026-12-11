@@ -22,18 +22,33 @@ public class UavOfflineSyncManager {
     public static final String TOPIC_COMPLETE = "iot/ltj/sync/handshake/complete";
 
     // Cấu trúc các gói JSON (Gson tự chuyển record -> JSON)
-    record SyncRequest(String action, String uavId, int pendingRecords, long requestTime) {}
+    record SyncRequest(String action, String uavId, String code, String token, int pendingRecords, long requestTime) {}
     record BulkPayload(String syncSessionId, String uavId, int totalRecords, List<SensorData> records) {}
     record SyncComplete(String action, String uavId, String syncSessionId, int syncedRecords, String status) {}
 
     private static final Gson GSON = new Gson();
 
     private final String uavId;
+    private final String uavToken;
     private final OfflineStorageManager storage;
 
     public UavOfflineSyncManager(String uavId, OfflineStorageManager storage) {
+        this(uavId, resolveDefaultToken(uavId), storage);
+    }
+
+    public UavOfflineSyncManager(String uavId, String uavToken, OfflineStorageManager storage) {
         this.uavId = uavId;
+        this.uavToken = (uavToken != null && !uavToken.isBlank()) ? uavToken.trim() : resolveDefaultToken(uavId);
         this.storage = storage;
+    }
+
+    public static String resolveDefaultToken(String uavCode) {
+        if (uavCode == null) return "UAV-TOKEN-ALPHA-01";
+        return switch (uavCode.trim().toUpperCase()) {
+            case "UAV-BETA-02", "UAV-002" -> "UAV-TOKEN-BETA-02";
+            case "UAV-GAMMA-03", "UAV-003" -> "UAV-TOKEN-GAMMA-03";
+            default -> "UAV-TOKEN-ALPHA-01";
+        };
     }
 
     /**
@@ -83,9 +98,10 @@ public class UavOfflineSyncManager {
         long now = Instant.now().getEpochSecond();
         String sessionId = "SYNC-" + uavId + "-" + now;
 
-        // Bước 1: Handshake
-        publisher.publish(TOPIC_HANDSHAKE, GSON.toJson(new SyncRequest("SYNC_REQUEST", uavId, pending, now)));
-        System.out.println("  [1] Handshake: " + pending + " ban ghi cho dong bo, session = " + sessionId);
+        // Bước 1: Handshake xác thực F18 kèm Token định danh UAV qua MQTT
+        publisher.publish(TOPIC_HANDSHAKE, GSON.toJson(
+                new SyncRequest("SYNC_REQUEST", uavId, uavId, uavToken, pending, now)));
+        System.out.println("  [1] Handshake MQTT (F18): " + pending + " ban ghi cho dong bo, session = " + sessionId);
 
         // Bước 2: Gửi từng lô
         int synced = 0;
