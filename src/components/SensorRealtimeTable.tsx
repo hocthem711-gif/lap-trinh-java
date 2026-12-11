@@ -12,7 +12,7 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import {
-  Activity, Thermometer, Droplets, Zap, Search, Sun,
+  Activity, Thermometer, Droplets, Search, Sun,
   Wifi, WifiOff, AlertTriangle, RefreshCw, Pause, Play,
   Filter, X, BatteryMedium, Signal,
 } from 'lucide-react';
@@ -104,7 +104,6 @@ function SensorRealtimeTable({ onViewOnMap }: SensorRealtimeTableProps) {
       airHumidity: { min: 30, max: 90 },
       soilMoisture: { min: 20, max: 80 },
       light: { min: 100, max: 80000 },
-      co2: { min: 300, max: 1500 },
       ph: { min: 5.5, max: 7.5 },
     };
     const t = thresholds[metric];
@@ -275,8 +274,7 @@ function SensorRealtimeTable({ onViewOnMap }: SensorRealtimeTableProps) {
               <th><Droplets size={13} /> Độ ẩm KK</th>
               <th>💧 Độ ẩm đất</th>
               <th><Sun size={13} /> Ánh sáng</th>
-              <th><Zap size={13} /> CO₂</th>
-              <th>🧪 pH đất</th>
+              <th>🧪 Độ pH</th>
               <th><BatteryMedium size={13} /> Pin</th>
               <th><Signal size={13} /> Tín hiệu</th>
               <th>Cập nhật</th>
@@ -287,6 +285,7 @@ function SensorRealtimeTable({ onViewOnMap }: SensorRealtimeTableProps) {
             {sensors.map(sensor => {
               const statusCfg = getStatusConfig(sensor.status);
               const StatusIcon = statusCfg.icon;
+              const hasData = sensor.hasCollectedData ?? Boolean(sensor.lastUpdated);
               return (
                 <tr key={sensor.id} className={sensor.status === 'OFFLINE' ? 'rt-row-offline' : ''}>
                   <td>
@@ -302,23 +301,20 @@ function SensorRealtimeTable({ onViewOnMap }: SensorRealtimeTableProps) {
                       {statusCfg.label}
                     </span>
                   </td>
-                  <td className={getReadingClass(sensor.readings.temperature, 'temperature')}>
-                    {sensor.readings.temperature.toFixed(1)}°C
+                  <td className={hasData ? getReadingClass(sensor.readings.temperature, 'temperature') : ''}>
+                    {hasData ? `${sensor.readings.temperature.toFixed(1)}°C` : '—'}
                   </td>
-                  <td className={getReadingClass(sensor.readings.airHumidity, 'airHumidity')}>
-                    {sensor.readings.airHumidity.toFixed(1)}%
+                  <td className={hasData ? getReadingClass(sensor.readings.airHumidity, 'airHumidity') : ''}>
+                    {hasData ? `${sensor.readings.airHumidity.toFixed(1)}%` : '—'}
                   </td>
-                  <td className={getReadingClass(sensor.readings.soilMoisture, 'soilMoisture')}>
-                    {sensor.readings.soilMoisture.toFixed(1)}%
+                  <td className={hasData ? getReadingClass(sensor.readings.soilMoisture, 'soilMoisture') : ''}>
+                    {hasData ? `${sensor.readings.soilMoisture.toFixed(1)}%` : '—'}
                   </td>
-                  <td className={getReadingClass(sensor.readings.light, 'light')}>
-                    {Math.round(sensor.readings.light).toLocaleString('vi-VN')} lux
+                  <td className={hasData ? getReadingClass(sensor.readings.light, 'light') : ''}>
+                    {hasData ? `${Math.round(sensor.readings.light).toLocaleString('vi-VN')} lux` : '—'}
                   </td>
-                  <td className={getReadingClass(sensor.readings.co2, 'co2')}>
-                    {Math.round(sensor.readings.co2)} ppm
-                  </td>
-                  <td className={getReadingClass(sensor.readings.ph, 'ph')}>
-                    {sensor.readings.ph.toFixed(1)} pH
+                  <td className={hasData && sensor.readings.ph > 0 ? getReadingClass(sensor.readings.ph, 'ph') : ''}>
+                    {hasData && sensor.readings.ph > 0 ? `${sensor.readings.ph.toFixed(2)} pH` : '—'}
                   </td>
                   <td>
                     <div className="rt-battery-cell">

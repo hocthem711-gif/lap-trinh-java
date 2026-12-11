@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import {
-  Thermometer, Droplets, Sun, Wind, Sprout,
+  Thermometer, Droplets, Sun, Sprout, FlaskConical,
   Plus, Trash2, MapPin, Info, Layers
 } from 'lucide-react';
 import type { RootState, AppDispatch } from '../store';
@@ -26,7 +26,7 @@ const SENSOR_TYPE_ICONS: Record<SensorType, typeof Thermometer> = {
   HUMIDITY: Droplets,
   SOIL_MOISTURE: Sprout,
   LIGHT: Sun,
-  CO2: Wind,
+  PH: FlaskConical,
 };
 
 const SENSOR_TYPE_CSS: Record<SensorType, string> = {
@@ -34,7 +34,7 @@ const SENSOR_TYPE_CSS: Record<SensorType, string> = {
   HUMIDITY: 'humidity',
   SOIL_MOISTURE: 'soil_moisture',
   LIGHT: 'light',
-  CO2: 'co2',
+  PH: 'ph',
 };
 
 const SENSOR_STAT_CLASS: Record<SensorType, string> = {
@@ -42,8 +42,11 @@ const SENSOR_STAT_CLASS: Record<SensorType, string> = {
   HUMIDITY: 'humi',
   SOIL_MOISTURE: 'soil',
   LIGHT: 'light',
-  CO2: 'co2',
+  PH: 'ph',
 };
+
+const isMultiSensorStation = (sensorCode: string): boolean =>
+  /^DEV-Z\d+-\d+/i.test(sensorCode);
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString('vi-VN', {
@@ -93,8 +96,9 @@ export default function SensorAssignment() {
 
   const selectedZone = zones.find(z => z.id === selectedZoneId);
 
-  // Stats by sensor type
-  const sensorsByType = (type: SensorType) => sensors.filter(s => s.sensorType === type).length;
+  // Stats by sensor type (4 trạm/khu đều tích hợp đủ 5 cảm biến: Nhiệt độ, Ẩm KK, Ẩm đất, Ánh sáng, Độ pH)
+  const sensorsByType = (type: SensorType) =>
+    sensors.filter(s => isMultiSensorStation(s.sensorCode) || s.sensorType === type).length;
 
   const handleAddSensor = async () => {
     if (!newSensorCode || !selectedZoneId || !selectedZone) return;
@@ -121,7 +125,7 @@ export default function SensorAssignment() {
     <div className="sensor-assignment">
       {/* Stats Row */}
       <div className="sensor-stats-row">
-        {(['TEMPERATURE', 'HUMIDITY', 'SOIL_MOISTURE', 'LIGHT', 'CO2'] as SensorType[]).map(type => {
+        {(['TEMPERATURE', 'HUMIDITY', 'SOIL_MOISTURE', 'LIGHT', 'PH'] as SensorType[]).map(type => {
           const Icon = SENSOR_TYPE_ICONS[type];
           return (
             <div className="sensor-stat-mini" key={type}>
@@ -211,10 +215,10 @@ export default function SensorAssignment() {
               >
                 <option value="ALL">Tất cả loại</option>
                 <option value="TEMPERATURE">Nhiệt độ</option>
-                <option value="HUMIDITY">Độ ẩm</option>
+                <option value="HUMIDITY">Độ ẩm KK</option>
                 <option value="SOIL_MOISTURE">Độ ẩm đất</option>
                 <option value="LIGHT">Ánh sáng</option>
-                <option value="CO2">CO₂</option>
+                <option value="PH">Độ pH</option>
               </select>
               <button
                 className="btn-add-device"
@@ -254,10 +258,10 @@ export default function SensorAssignment() {
                   onChange={e => setNewSensorType(e.target.value as SensorType)}
                 >
                   <option value="TEMPERATURE">🌡️ Nhiệt độ</option>
-                  <option value="HUMIDITY">💧 Độ ẩm</option>
+                  <option value="HUMIDITY">💧 Độ ẩm KK</option>
                   <option value="SOIL_MOISTURE">🌱 Độ ẩm đất</option>
                   <option value="LIGHT">☀️ Ánh sáng</option>
-                  <option value="CO2">💨 CO₂</option>
+                  <option value="PH">🧪 Độ pH</option>
                 </select>
               </div>
               <button
@@ -278,7 +282,8 @@ export default function SensorAssignment() {
                 <thead>
                   <tr>
                     <th>Mã cảm biến</th>
-                    <th>Loại</th>
+                    <th>Loại chính</th>
+                    <th>Chỉ số đo (5 thông số)</th>
                     <th>Trạng thái</th>
                     <th>Zone</th>
                     <th>Ngày lắp đặt</th>
@@ -287,10 +292,10 @@ export default function SensorAssignment() {
                 </thead>
                 <tbody>
                   {loading ? (
-                    <tr><td colSpan={6} style={{ textAlign: 'center', padding: '40px' }}>Đang tải...</td></tr>
+                    <tr><td colSpan={7} style={{ textAlign: 'center', padding: '40px' }}>Đang tải...</td></tr>
                   ) : filteredSensors.length === 0 ? (
                     <tr>
-                      <td colSpan={6}>
+                      <td colSpan={7}>
                         <div className="device-empty">
                           <Thermometer size={40} />
                           <p>Chưa có cảm biến nào trong Zone này</p>
@@ -299,14 +304,22 @@ export default function SensorAssignment() {
                     </tr>
                   ) : (
                     filteredSensors.map(sensor => {
-                      const Icon = SENSOR_TYPE_ICONS[sensor.sensorType];
+                      const Icon = SENSOR_TYPE_ICONS[sensor.sensorType] || FlaskConical;
+                      const multiMetric = isMultiSensorStation(sensor.sensorCode);
                       return (
                         <tr key={sensor.id}>
                           <td><span className="sensor-code">{sensor.sensorCode}</span></td>
                           <td>
-                            <span className={`sensor-type-badge ${SENSOR_TYPE_CSS[sensor.sensorType]}`}>
+                            <span className={`sensor-type-badge ${SENSOR_TYPE_CSS[sensor.sensorType] || 'ph'}`}>
                               <Icon size={14} />
-                              {SENSOR_TYPE_LABELS[sensor.sensorType]}
+                              {SENSOR_TYPE_LABELS[sensor.sensorType] || sensor.sensorType}
+                            </span>
+                          </td>
+                          <td>
+                            <span style={{ fontSize: 12, color: '#334155', fontWeight: 500 }}>
+                              {multiMetric
+                                ? 'Nhiệt độ · Ẩm KK · Ẩm đất · Ánh sáng · Độ pH'
+                                : (SENSOR_TYPE_LABELS[sensor.sensorType] || sensor.sensorType)}
                             </span>
                           </td>
                           <td>

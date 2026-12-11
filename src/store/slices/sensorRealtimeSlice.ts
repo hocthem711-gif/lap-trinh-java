@@ -23,7 +23,6 @@ import type {
 } from '../../types/realtime';
 import type { SensorType } from '../../types';
 import {
-  generateInitialSensors,
   computeRealtimeStats,
   createRealtimeSensorFromNode,
 } from '../../services/realtimeStream';
@@ -43,7 +42,7 @@ interface SensorRealtimeState {
 
 // ==================== Initial State ====================
 
-const initialSensors = generateInitialSensors();
+const initialSensors: RealtimeSensorNode[] = [];
 
 const initialState: SensorRealtimeState = {
   sensors: initialSensors,

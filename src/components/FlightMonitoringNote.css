@@ -607,6 +607,38 @@
   background: #ef4444;
 }
 
+.fm-envelope-leaflet-icon {
+  background: transparent;
+  border: none;
+  pointer-events: none;
+}
+
+.fm-flying-envelope {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  filter: drop-shadow(0 4px 10px rgba(37, 99, 235, 0.35));
+}
+
+.fm-envelope-emoji {
+  font-size: 26px;
+  line-height: 1;
+}
+
+.fm-envelope-tag {
+  background: rgba(15, 23, 42, 0.86);
+  color: #fef08a;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(250, 204, 21, 0.65);
+  white-space: nowrap;
+}
+
 /* ==================== 3. KHU VỰC GHI CHÚ 2 CỘT ==================== */
 
 .fm-clean-notes-grid {
@@ -815,4 +847,310 @@
   font-size: 12.5px;
   color: #475569;
   line-height: 1.45;
+}
+
+/* ===== Field Approval, Abort Reason & Resolution Styles ===== */
+.fm-status-banner-clean.status-aborted {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.fm-field-approval-box {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fm-field-approval-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #b45309;
+}
+
+.fm-field-route-summary {
+  font-size: 12px;
+  color: #78350f;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.4;
+}
+
+.fm-field-approval-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.fm-aborted-box {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fm-aborted-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #b91c1c;
+}
+
+.fm-aborted-detail {
+  font-size: 12px;
+  color: #7f1d1d;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.4;
+}
+
+.fm-aborted-wait-note {
+  font-size: 12px;
+  color: #991b1b;
+  font-style: italic;
+  margin-top: 4px;
+}
+
+.btn-outline-danger {
+  background: #ffffff;
+  color: #dc2626;
+  border: 1px solid #fca5a5;
+  justify-content: center;
+}
+
+.btn-outline-danger:hover {
+  background: #fef2f2;
+  border-color: #ef4444;
+}
+
+.btn-solid-danger {
+  background: #dc2626;
+  color: #ffffff;
+  border: 1px solid #dc2626;
+  justify-content: center;
+}
+
+.btn-solid-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.btn-solid-danger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Modal Abort Reason */
+.fm-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 2000;
+}
+
+.fm-modal-card {
+  width: 100%;
+  max-width: 500px;
+  background: #ffffff;
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.fm-modal-head {
+  padding: 16px 20px;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fm-modal-head h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.fm-modal-head p {
+  margin: 0;
+  font-size: 12.5px;
+  color: #64748b;
+}
+
+.fm-modal-close {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fm-modal-body {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+.fm-modal-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #334155;
+  margin-bottom: 8px;
+}
+
+.fm-abort-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fm-abort-preset-btn {
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.fm-abort-preset-btn:hover {
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+
+.fm-abort-preset-btn.active {
+  border-color: #dc2626;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.fm-modal-textarea {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: #0f172a;
+  font-family: inherit;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.fm-modal-textarea:focus {
+  outline: none;
+  border-color: #6366f1;
+}
+
+.fm-fix-time-pills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fm-fix-pill {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fm-fix-pill.active {
+  background: #eef2ff;
+  border-color: #6366f1;
+  color: #4338ca;
+}
+
+.fm-modal-foot {
+  padding: 14px 20px;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  background: #f8fafc;
+}
+
+.fm-sla-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fm-status-banner-clean.status-expired {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+
+.fm-expired-box {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fm-expired-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.fm-expired-detail {
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.4;
 }

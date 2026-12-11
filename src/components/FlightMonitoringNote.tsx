@@ -1,22 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   MapContainer,
-  TileLayer,
   Polyline,
   Marker,
   Popup,
   Rectangle,
+  Circle,
+  CircleMarker,
+  Tooltip,
   useMap,
 } from 'react-leaflet';
+import SmartMapTileLayers from './SmartMapTileLayers';
 import L from 'leaflet';
 import {
   Plane,
   Battery,
   AlertTriangle,
   RotateCcw,
-  Play,
-  Pause,
   Home,
   Plus,
   Pencil,
@@ -26,40 +27,54 @@ import {
   Download,
   ExternalLink,
   LocateFixed,
+  Send,
+  ShieldCheck,
+  Wrench,
+  Ban,
+  ClipboardCheck,
+  Clock,
 } from 'lucide-react';
+import { getSavedRoles } from '../services/authService';
+import { calculateHaversineMeters, sendStationHeartbeatApi } from '../services/flightMonitorService';
 import type { AppDispatch, RootState } from '../store';
 import {
+  exportCompletedFlightFast,
   initializeMissionReviewExportData,
   setSelectedMissionId,
-  triggerDatasetFileExport,
 } from '../store/slices/missionReviewExportSlice';
 import {
   initFlightMonitorData,
   selectFlightUav,
-  toggleTelemetryStream,
-  tickAllFlightSessions,
   applyLiveUavTelemetry,
+  recordLiveFlightPacket,
+  dispatchUavMission,
+  acknowledgeUavMission,
+  abortUavMission,
+  resolveUavMissionIssue,
   changeUavFlightStatus,
-  adjustUavBatteryManual,
   addManualMissionNote,
   editManualMissionNote,
   removeManualMissionNote,
   setEditingNoteId,
-  restoreFlightMonitorDefaults,
   clearFlightActionMessage,
   selectAllFlightSessions,
   selectActiveFlightSession,
 } from '../store/slices/flightMonitorSlice';
+import { fetchFlightWindowSensorPacketRows } from '../services/missionReviewExportService';
+import type { NormalizedExportRow } from '../types/missionReviewExport';
 import { telemetrySocketClient } from '../services/telemetrySocketClient';
-import {
-  loadStoredSessions,
-  syncSessionsWaypointsToBackend,
-} from '../services/flightMonitorService';
 import {
   updateDroneDetails,
   SignalLevel,
 } from '../store/slices/missionSlice';
-import { ZONE_GEOFENCE_BOUNDS } from '../store/slices/waypointSlice';
+import { ZONE_GEOFENCE_BOUNDS, fetchZoneBoundsFromBackend, selectZoneBounds } from '../store/slices/waypointSlice';
+import { IOT_VALLEY_SENSOR_COORDS } from '../services/realtimeStream';
+import {
+  SENSOR_COLLECTION_RADIUS_M,
+  analyzeRouteSensorCoverage,
+  getSensorsInUavRange,
+  haversineMeters,
+} from '../services/sensorCoverage';
 import {
   FLIGHT_STATUS_CONFIG,
   MISSION_NOTE_PRIORITY_LABELS,
@@ -84,12 +99,13 @@ function getUavLiveIcon(status: FlightMonitorStatus, headingDeg: number): L.DivI
   const cached = uavIconCache.get(key);
   if (cached) return cached;
 
-  const color = FLIGHT_STATUS_CONFIG[status].color;
+  const color = (FLIGHT_STATUS_CONFIG[status] ?? FLIGHT_STATUS_CONFIG.STANDBY).color;
+  const iconRotateDeg = bucketHeading - 90;
   const icon = L.divIcon({
     className: 'fm-uav-leaflet-icon',
     html: `
       <div class="fm-uav-marker" style="--uav-color: ${color};">
-        <div class="fm-uav-plane" style="transform: rotate(${bucketHeading}deg);">✈</div>
+        <div class="fm-uav-plane" style="transform: rotate(${iconRotateDeg}deg);">✈</div>
       </div>
     `,
     iconSize: [36, 36],
@@ -118,6 +134,92 @@ function getWaypointNodeIcon(order: number, visitState: WaypointVisitState): L.D
   return icon;
 }
 
+interface FlyingEnvelopeItem {
+  id: string;
+  stationCode: string;
+  fromLat: number;
+  fromLng: number;
+  toLat: number;
+  toLng: number;
+}
+
+function toStationCode(code: string): string {
+  return code
+    .trim()
+    .toUpperCase()
+    .replace(/-(TEMP|HUM|SOIL|LIGHT|PH|WATER)$/i, '');
+}
+
+function findSensorCoordByStation(stationCode: string, zoneId?: number) {
+  const norm = toStationCode(stationCode);
+  for (const [code, coord] of Object.entries(IOT_VALLEY_SENSOR_COORDS)) {
+    if (zoneId !== undefined && coord.zoneId !== zoneId) continue;
+    if (code === stationCode || toStationCode(code) === norm) {
+      return { code, ...coord };
+    }
+  }
+  return null;
+}
+
+function FlyingEnvelopeMarker({ item }: { item: FlyingEnvelopeItem }) {
+  const map = useMap();
+
+  useEffect(() => {
+    const icon = L.divIcon({
+      className: 'fm-envelope-leaflet-icon',
+      html: `
+        <div class="fm-flying-envelope">
+          <span class="fm-envelope-emoji">✉️</span>
+          <span class="fm-envelope-tag">${item.stationCode}</span>
+        </div>
+      `,
+      iconSize: [44, 34],
+      iconAnchor: [22, 17],
+    });
+
+    const marker = L.marker([item.fromLat, item.fromLng], {
+      icon,
+      interactive: false,
+      zIndexOffset: 1200,
+    }).addTo(map);
+
+    const durationMs = 1100;
+    const start = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const rawT = Math.min(1, (now - start) / durationMs);
+      const ease = rawT < 0.5 ? 2 * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 2) / 2;
+      const lat = item.fromLat + (item.toLat - item.fromLat) * ease;
+      const lng = item.fromLng + (item.toLng - item.fromLng) * ease;
+      marker.setLatLng([lat, lng]);
+
+      const el = marker.getElement()?.querySelector('.fm-flying-envelope') as HTMLElement | null;
+      if (el) {
+        const arcLift = Math.sin(rawT * Math.PI) * 34;
+        const scale = 0.85 + Math.sin(rawT * Math.PI) * 0.35;
+        const opacity = rawT < 0.12 ? rawT / 0.12 : rawT > 0.82 ? (1 - rawT) / 0.18 : 1;
+        el.style.transform = `translateY(${-arcLift.toFixed(1)}px) scale(${scale.toFixed(2)})`;
+        el.style.opacity = `${Math.max(0, Math.min(1, opacity)).toFixed(2)}`;
+      }
+
+      if (rawT < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        marker.remove();
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      marker.remove();
+    };
+  }, [map, item]);
+
+  return null;
+}
+
 function FitSessionRouteBounds({
   uavId,
   zoneId,
@@ -128,25 +230,118 @@ function FitSessionRouteBounds({
   waypoints: Array<{ latitude: number; longitude: number }>;
 }) {
   const map = useMap();
-  const routeSignature = useMemo(
-    () =>
-      `${uavId}:${zoneId}:${waypoints
-        .map((w) => `${w.latitude.toFixed(5)},${w.longitude.toFixed(5)}`)
-        .join('|')}`,
-    [uavId, zoneId, waypoints],
-  );
+  const zoneBounds = useSelector(selectZoneBounds);
+  const lastFittedSigRef = useRef('');
+
+  const zBox = zoneBounds[zoneId] ?? ZONE_GEOFENCE_BOUNDS[zoneId] ?? ZONE_GEOFENCE_BOUNDS[1];
+  const routeCoordsKey = waypoints
+    .map((w) => `${w.latitude.toFixed(5)},${w.longitude.toFixed(5)}`)
+    .join('|');
+  const zoneSig = `${zBox.minLat.toFixed(6)},${zBox.maxLat.toFixed(6)},${zBox.minLng.toFixed(6)},${zBox.maxLng.toFixed(6)}`;
+  const routeSignature = `${uavId}:${zoneId}:${zoneSig}:${routeCoordsKey}`;
 
   useEffect(() => {
-    const zBox = ZONE_GEOFENCE_BOUNDS[zoneId] ?? ZONE_GEOFENCE_BOUNDS[1];
+    if (lastFittedSigRef.current === routeSignature) return;
+    lastFittedSigRef.current = routeSignature;
+
     const bounds = L.latLngBounds([
       [zBox.minLat, zBox.minLng],
       [zBox.maxLat, zBox.maxLng],
     ]);
-    waypoints.forEach((w) => bounds.extend([w.latitude, w.longitude]));
+    if (routeCoordsKey) {
+      for (const pair of routeCoordsKey.split('|')) {
+        const [latStr, lngStr] = pair.split(',');
+        const lat = Number(latStr);
+        const lng = Number(lngStr);
+        if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+          bounds.extend([lat, lng]);
+        }
+      }
+    }
     map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
-  }, [map, routeSignature, zoneId, waypoints]);
+  }, [map, routeSignature, routeCoordsKey, zBox.minLat, zBox.minLng, zBox.maxLat, zBox.maxLng]);
 
   return null;
+}
+
+function SmoothUavMarker({
+  latitude,
+  longitude,
+  status,
+  headingDeg,
+  uavId,
+  uavName,
+  batteryPercent,
+  statusLabel,
+}: {
+  latitude: number;
+  longitude: number;
+  status: FlightMonitorStatus;
+  headingDeg: number;
+  uavId: string;
+  uavName: string;
+  batteryPercent: number;
+  statusLabel: string;
+}) {
+  const markerRef = useRef<L.Marker | null>(null);
+  const [initialPosition] = useState<[number, number]>([latitude, longitude]);
+  const currentPosRef = useRef<{ lat: number; lng: number }>({ lat: latitude, lng: longitude });
+  const hasMountedRef = useRef(false);
+
+  useEffect(() => {
+    const marker = markerRef.current;
+    if (!marker) return;
+
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      currentPosRef.current = { lat: latitude, lng: longitude };
+      marker.setLatLng([latitude, longitude]);
+      return;
+    }
+
+    const from = currentPosRef.current;
+    const distM = calculateHaversineMeters(from.lat, from.lng, latitude, longitude);
+    if (distM > 1000 || (Math.abs(from.lat - latitude) < 1e-7 && Math.abs(from.lng - longitude) < 1e-7)) {
+      currentPosRef.current = { lat: latitude, lng: longitude };
+      marker.setLatLng([latitude, longitude]);
+      return;
+    }
+
+    const durationMs = 900;
+    const start = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs);
+      const lat = from.lat + (latitude - from.lat) * t;
+      const lng = from.lng + (longitude - from.lng) * t;
+      currentPosRef.current = { lat, lng };
+      marker.setLatLng([lat, lng]);
+      if (t < 1) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [latitude, longitude]);
+
+  return (
+    <Marker
+      ref={markerRef}
+      position={initialPosition}
+      icon={getUavLiveIcon(status, headingDeg)}
+    >
+      <Popup>
+        <strong>
+          {uavId} — {uavName}
+        </strong>
+        <div>
+          Pin: {batteryPercent}% • {statusLabel}
+        </div>
+      </Popup>
+    </Marker>
+  );
 }
 
 // ==================== MAIN COMPONENT ====================
@@ -155,40 +350,130 @@ interface FlightMonitoringNoteProps {
   onNavigateExportReview?: (uavId: string) => void;
 }
 
+const ABORT_REASON_PRESETS = [
+  'Vướng dây điện / vật cản trên đường bay',
+  'Thời tiết xấu (mưa lớn / gió mạnh)',
+  'Pin hoặc cánh quạt chưa đạt an toàn',
+  'Có người hoặc phương tiện trong vùng cất cánh',
+];
+
 export default function FlightMonitoringNote({
   onNavigateExportReview,
 }: FlightMonitoringNoteProps) {
   const dispatch = useDispatch<AppDispatch>();
   const [downloadingExcel, setDownloadingExcel] = useState(false);
+  const [showAbortModal, setShowAbortModal] = useState(false);
+  const [abortReasonPreset, setAbortReasonPreset] = useState(ABORT_REASON_PRESETS[0]);
+  const [abortReasonCustom, setAbortReasonCustom] = useState('');
+  const [estimatedFixMinutes, setEstimatedFixMinutes] = useState<number>(15);
+  const [submittingAbort, setSubmittingAbort] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [aggregatedFlightRows, setAggregatedFlightRows] = useState<NormalizedExportRow[]>([]);
   const monitorMapRef = useRef<L.Map | null>(null);
+
+  const userRoles = getSavedRoles();
+  const savedLoginUsername = (localStorage.getItem('savedLoginUsername') || '').trim().toLowerCase();
+  const savedDisplayName = (localStorage.getItem('savedUsername') || '').trim().toLowerCase();
+  const isAdminUser = userRoles.includes('ROLE_ADMIN');
+  const isFieldOperator = userRoles.includes('ROLE_OPERATOR') && !isAdminUser;
+  const canFieldApprove = userRoles.includes('ROLE_OPERATOR') || isAdminUser;
+  const operatorDisplayName = localStorage.getItem('savedFullName') || localStorage.getItem('savedUsername') || 'Kỹ thuật viên trực trạm';
+
+  const assignedZoneId: number | null = isFieldOperator
+    ? savedLoginUsername === 'operator2' || savedDisplayName.includes('khu 2')
+      ? 2
+      : savedLoginUsername === 'operator3' || savedDisplayName.includes('khu 3')
+        ? 3
+        : 1
+    : null;
 
   const handleDownloadCompletedFlightExcel = async () => {
     if (!activeSession || downloadingExcel) return;
     setDownloadingExcel(true);
     try {
-      const initRes = await dispatch(initializeMissionReviewExportData()).unwrap();
-      const matched = initRes.reviews.find(
-        (r) => r.uavId === activeSession.uavId || r.missionCode === activeSession.missionCode,
-      );
-      const targetId = matched?.missionId ?? activeSession.missionCode;
-      dispatch(setSelectedMissionId(targetId));
-      await dispatch(
-        triggerDatasetFileExport({
-          datasetType: 'MISSION_FLIGHT_NOTES',
-          missionIdFilter: targetId,
-          customFileNamePrefix: `BaoCao_ChuyenBay_${activeSession.uavId}`,
-          fileFormat: 'XLSX',
-        }),
-      );
+      dispatch(setSelectedMissionId(activeSession.missionCode));
+      await dispatch(exportCompletedFlightFast(activeSession)).unwrap();
     } finally {
       setDownloadingExcel(false);
     }
   };
 
-  const sessions = useSelector(selectAllFlightSessions);
-  const activeSession = useSelector(selectActiveFlightSession);
+  const allSessions = useSelector(selectAllFlightSessions);
+  const storeActiveSession = useSelector(selectActiveFlightSession);
+  const zoneBounds = useSelector(selectZoneBounds);
+  const sessions = useMemo(() => {
+    if (assignedZoneId === null) return allSessions;
+    const zoneMatches = allSessions.filter((s) => s.zoneId === assignedZoneId);
+    return zoneMatches.length > 0 ? zoneMatches : allSessions;
+  }, [allSessions, assignedZoneId]);
+
+  const activeSession = useMemo(() => {
+    if (storeActiveSession && sessions.some((s) => s.uavId === storeActiveSession.uavId)) {
+      return storeActiveSession;
+    }
+    return sessions[0];
+  }, [sessions, storeActiveSession]);
+
+  const receivedPacketsByUav = useSelector(
+    (state: RootState) => state.flightMonitor.receivedPacketsByUav,
+  );
+  const liveUavPackets = useMemo(
+    () => (activeSession ? (receivedPacketsByUav[activeSession.uavId] ?? []) : []),
+    [receivedPacketsByUav, activeSession],
+  );
+
+  // Ngay khi máy bay chuyển sang trạng thái BAY VỀ (RETURNING) hoặc COMPLETED:
+  // tự động gom & tổng hợp toàn bộ gói tin đã nhận trong chuyến bay để hiện khung Excel sẵn sàng tải ngay
+  useEffect(() => {
+    if (
+      (activeSession?.status === 'RETURNING' || activeSession?.status === 'COMPLETED') &&
+      (activeSession.completedWaypoints > 0 ||
+        activeSession.progressPercent > 0 ||
+        liveUavPackets.length > 0)
+    ) {
+      void dispatch(initializeMissionReviewExportData());
+      let cancelled = false;
+      fetchFlightWindowSensorPacketRows(
+        activeSession.zoneId,
+        activeSession.startedAt,
+        liveUavPackets,
+      )
+        .then((rows) => {
+          if (!cancelled) {
+            setAggregatedFlightRows(rows.filter((r) => r.rawValues?.hasData === 1));
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (activeSession?.status === 'FLYING' || activeSession?.status === 'STANDBY') {
+      setAggregatedFlightRows([]);
+    }
+  }, [
+    activeSession?.uavId,
+    activeSession?.zoneId,
+    activeSession?.startedAt,
+    activeSession?.missionCode,
+    activeSession?.status,
+    activeSession?.completedWaypoints,
+    activeSession?.progressPercent,
+    liveUavPackets,
+    dispatch,
+  ]);
+
+  useEffect(() => {
+    if (
+      assignedZoneId !== null &&
+      sessions.length > 0 &&
+      storeActiveSession &&
+      !sessions.some((s) => s.uavId === storeActiveSession.uavId)
+    ) {
+      dispatch(selectFlightUav(sessions[0].uavId));
+    }
+  }, [assignedZoneId, sessions, storeActiveSession, dispatch]);
   const allNotes = useSelector((state: RootState) => state.flightMonitor.notes);
-  const isStreaming = useSelector((state: RootState) => state.flightMonitor.isStreaming);
   const editingNoteId = useSelector((state: RootState) => state.flightMonitor.editingNoteId);
   const lastActionMessage = useSelector(
     (state: RootState) => state.flightMonitor.lastActionMessage,
@@ -200,47 +485,162 @@ export default function FlightMonitoringNote({
   const [notePriority, setNotePriority] = useState<MissionNotePriority>('NORMAL');
   const [showAllUavNotes, setShowAllUavNotes] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [flyingEnvelopes, setFlyingEnvelopes] = useState<FlyingEnvelopeItem[]>([]);
+  const [pulsingStations, setPulsingStations] = useState<Record<string, boolean>>({});
+  const activeSessionRef = useRef(activeSession);
+  const lastEnvelopeAtRef = useRef<Record<string, number>>({});
+  const collectedStationsInFlightRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    activeSessionRef.current = activeSession;
+  }, [activeSession]);
+
+  // Gửi station heartbeat khi tài khoản trực trạm (operator / operator2 / operator3) đang mở trang
+  useEffect(() => {
+    if (!isFieldOperator || !activeSession?.uavId) return;
+    const uavCode = activeSession.uavId;
+    sendStationHeartbeatApi(uavCode).catch(() => {});
+    const hbTimer = window.setInterval(() => {
+      sendStationHeartbeatApi(uavCode).catch(() => {});
+    }, 30000);
+    return () => window.clearInterval(hbTimer);
+  }, [isFieldOperator, activeSession?.uavId]);
+
+  // Đồng hồ đếm ngược 1s khi có lệnh đang chờ nhận (10p) hoặc chờ kiểm tra thực địa (45p)
+  useEffect(() => {
+    const hasPendingSla =
+      (activeSession?.backendStatus === 'DISPATCHED' ||
+        activeSession?.backendStatus === 'QUEUED') &&
+      !activeSession?.fieldConfirmed &&
+      Boolean(activeSession?.dispatchExpiresAt);
+    if (!hasPendingSla) return;
+    setNowMs(Date.now());
+    const secTimer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(secTimer);
+  }, [
+    activeSession?.backendStatus,
+    activeSession?.fieldConfirmed,
+    activeSession?.dispatchExpiresAt,
+  ]);
+
+  const flightKey = activeSession
+    ? `${activeSession.uavId}:${activeSession.missionId}:${activeSession.startedAt ?? ''}`
+    : '';
+  const activeSessionStatus = activeSession?.status;
+  useEffect(() => {
+    if (!flightKey || activeSessionStatus === 'STANDBY' || activeSessionStatus === 'COMPLETED') {
+      collectedStationsInFlightRef.current.clear();
+    }
+  }, [flightKey, activeSessionStatus]);
+  useEffect(() => {
+    collectedStationsInFlightRef.current.clear();
+  }, [flightKey]);
+
+  const activeSessionZoneId = activeSession?.zoneId;
+  const activeSessionLat = activeSession?.latitude;
+  const activeSessionLng = activeSession?.longitude;
+
+  // Ngay khi UAV chạm/bay vào vòng tròn 75m quanh bất kỳ cảm biến nào -> kích hoạt hiệu ứng lá thư bay lên từ cảm biến đó
+  useEffect(() => {
+    if (
+      activeSessionStatus === undefined ||
+      activeSessionZoneId === undefined ||
+      activeSessionLat === undefined ||
+      activeSessionLng === undefined
+    ) {
+      return;
+    }
+    if (activeSessionStatus !== 'FLYING' && activeSessionStatus !== 'RETURNING') return;
+    const inRange = getSensorsInUavRange(
+      activeSessionLat,
+      activeSessionLng,
+      activeSessionZoneId,
+      SENSOR_COLLECTION_RADIUS_M,
+    );
+    for (const hit of inRange) {
+      const stationCode = toStationCode(hit.code);
+      if (collectedStationsInFlightRef.current.has(stationCode)) continue;
+      const coord = IOT_VALLEY_SENSOR_COORDS[hit.code];
+      if (!coord) continue;
+      collectedStationsInFlightRef.current.add(stationCode);
+      spawnFlyingEnvelope(
+        stationCode,
+        coord.lat,
+        coord.lng,
+        activeSessionLat,
+        activeSessionLng,
+      );
+    }
+  }, [
+    activeSessionStatus,
+    activeSessionZoneId,
+    activeSessionLat,
+    activeSessionLng,
+  ]);
+
+  const spawnFlyingEnvelope = (stationCode: string, fromLat: number, fromLng: number, toLat: number, toLng: number) => {
+    const now = Date.now();
+    const lastAt = lastEnvelopeAtRef.current[stationCode] ?? 0;
+    if (now - lastAt < 2500) return;
+    lastEnvelopeAtRef.current[stationCode] = now;
+
+    const id = `${stationCode}-${now}-${Math.random().toString(36).slice(2, 6)}`;
+    setFlyingEnvelopes((prev) => [...prev.slice(-8), { id, stationCode, fromLat, fromLng, toLat, toLng }]);
+    setPulsingStations((prev) => ({ ...prev, [stationCode]: true }));
+
+    window.setTimeout(() => {
+      setFlyingEnvelopes((prev) => prev.filter((item) => item.id !== id));
+    }, 1200);
+    window.setTimeout(() => {
+      setPulsingStations((prev) => {
+        const next = { ...prev };
+        delete next[stationCode];
+        return next;
+      });
+    }, 1100);
+  };
 
   useEffect(() => {
     if (sessions.length === 0) {
       dispatch(initFlightMonitorData());
     }
+    dispatch(fetchZoneBoundsFromBackend());
     telemetrySocketClient.connect();
-    const unsubscribe = telemetrySocketClient.subscribeTelemetry((data) => {
+    const unsubscribeTelemetry = telemetrySocketClient.subscribeTelemetry((data) => {
       dispatch(applyLiveUavTelemetry(data));
     });
-    return () => unsubscribe();
+    const unsubscribeSensor = telemetrySocketClient.subscribeSensorPacket((pkt) => {
+      dispatch(recordLiveFlightPacket(pkt));
+      const current = activeSessionRef.current;
+      if (!current) return;
+      if (current.status !== 'FLYING' && current.status !== 'RETURNING') return;
+      if (pkt.uavId && pkt.uavId !== current.uavId) return;
+      if (pkt.zoneId !== undefined && pkt.zoneId !== current.zoneId) return;
+      const coord = findSensorCoordByStation(pkt.stationCode, current.zoneId);
+      if (!coord) return;
+      // Chỉ hiển thị nhận gói tin mới khi UAV bay vào trong vòng tròn cảm biến
+      const distM = haversineMeters(current.latitude, current.longitude, coord.lat, coord.lng);
+      if (distM > SENSOR_COLLECTION_RADIUS_M) return;
+      if (collectedStationsInFlightRef.current.has(pkt.stationCode)) return;
+      collectedStationsInFlightRef.current.add(pkt.stationCode);
+      spawnFlyingEnvelope(pkt.stationCode, coord.lat, coord.lng, current.latitude, current.longitude);
+    });
+    return () => {
+      unsubscribeTelemetry();
+      unsubscribeSensor();
+    };
   }, [dispatch, sessions.length]);
 
-  const allRoutesSignature = useMemo(
-    () =>
-      sessions
-        .map(
-          (s) =>
-            `${s.uavId}:${s.waypoints
-              .map((w) => `${w.latitude.toFixed(5)},${w.longitude.toFixed(5)}`)
-              .join('|')}`,
-        )
-        .join(';'),
-    [sessions],
-  );
-
+  // Lắng nghe WebSocket Telemetry thật + đồng bộ định kỳ từ Backend (không chạy hoạt hình giả)
   useEffect(() => {
-    const current = sessions.length > 0 ? sessions : loadStoredSessions();
-    if (current.length > 0) {
-      void syncSessionsWaypointsToBackend(current);
-    }
-    // Chỉ đẩy lên Backend khi danh sách tọa độ Waypoint thực sự thay đổi (không gọi lại mỗi nhịp bay)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allRoutesSignature]);
-
-  useEffect(() => {
-    if (!isStreaming) return undefined;
     const timer = window.setInterval(() => {
-      dispatch(tickAllFlightSessions());
-    }, 2000);
+      dispatch(initFlightMonitorData());
+      dispatch(fetchZoneBoundsFromBackend());
+    }, 5000);
     return () => window.clearInterval(timer);
-  }, [dispatch, isStreaming]);
+  }, [dispatch]);
 
   useEffect(() => {
     if (!activeSession) return;
@@ -364,12 +764,12 @@ export default function FlightMonitoringNote({
   if (!activeSession) {
     return (
       <div className="fm-simple-loading">
-        Đang tải dữ liệu giám sát chuyến bay...
+        Chưa có nhiệm vụ bay nào trên máy chủ. Hãy tạo nhiệm vụ ở mục <strong>Lộ trình bay</strong> hoặc kiểm tra kết nối Backend.
       </div>
     );
   }
 
-  const activeStatusCfg = FLIGHT_STATUS_CONFIG[activeSession.status];
+  const activeStatusCfg = FLIGHT_STATUS_CONFIG[activeSession.status] ?? FLIGHT_STATUS_CONFIG.STANDBY;
   const roundedBat = Math.round(activeSession.batteryPercent);
 
   return (
@@ -379,7 +779,7 @@ export default function FlightMonitoringNote({
         <div className="fm-uav-selector-row">
           {sessions.map((s) => {
             const isSelected = s.uavId === activeSession.uavId;
-            const st = FLIGHT_STATUS_CONFIG[s.status];
+            const st = FLIGHT_STATUS_CONFIG[s.status] ?? FLIGHT_STATUS_CONFIG.STANDBY;
             const bat = Math.round(s.batteryPercent);
             return (
               <button
@@ -402,28 +802,29 @@ export default function FlightMonitoringNote({
         </div>
 
         <div className="fm-top-controls">
+          {assignedZoneId !== null && (
+            <span className="fm-code-tag" title="Tài khoản trực trạm gắn theo khu vực">
+              Trạm trực: Khu vực {assignedZoneId}
+            </span>
+          )}
           <button
             type="button"
-            className={`fm-clean-btn ${isStreaming ? 'btn-outline-blue' : 'btn-solid-blue'}`}
-            onClick={() => dispatch(toggleTelemetryStream())}
-          >
-            {isStreaming ? <Pause size={15} /> : <Play size={15} />}
-            <span>{isStreaming ? 'Tạm dừng bay' : 'Tiếp tục bay'}</span>
-          </button>
-
-          <button
-            type="button"
-            className="fm-clean-btn btn-outline-slate"
-            onClick={() => dispatch(restoreFlightMonitorDefaults())}
+            className="fm-clean-btn btn-outline-blue"
+            onClick={() => {
+              dispatch(initFlightMonitorData());
+              dispatch(fetchZoneBoundsFromBackend());
+            }}
           >
             <RotateCcw size={15} />
-            <span>Khôi phục mẫu</span>
+            <span>Đồng bộ từ Backend</span>
           </button>
         </div>
       </div>
 
       {/* THÔNG BÁO THAO TÁC (NẾU CÓ) */}
-      {lastActionMessage && (
+      {lastActionMessage &&
+        (!lastActionMessage.startsWith('[IoT Simulator Live]') ||
+          lastActionMessage.includes(activeSession.uavId)) && (
         <div className="fm-clean-toast">
           <span>{lastActionMessage}</span>
           <button
@@ -448,19 +849,315 @@ export default function FlightMonitoringNote({
             <span className="fm-code-tag">{activeSession.uavId}</span>
           </div>
 
-          {/* Trạng thái & 3 nút chuyển đổi */}
+          {/* Trạng thái, Phát lệnh xuất kích (Phương án 2) & Ghi nhận thủ công (F16) */}
           <div className="fm-section-box">
-            <div className="fm-box-label">Trạng thái chuyến bay</div>
+            <div className="fm-box-header-inline">
+              <span className="fm-box-label">Trạng thái chuyến bay</span>
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  color: activeSession.signalStrength > 0 ? '#16a34a' : '#dc2626',
+                }}
+              >
+                {activeSession.signalStrength > 0 ? '● UAV Trực tuyến' : '● UAV Ngoại tuyến'}
+              </span>
+            </div>
             <div className={`fm-status-banner-clean ${activeStatusCfg.badgeClass}`}>
               <strong>{activeStatusCfg.label}</strong>
-              <span>{activeStatusCfg.shortDesc}</span>
+              <span>
+                {activeSession.errorReason ? activeSession.errorReason : activeStatusCfg.shortDesc}
+              </span>
             </div>
 
-            {activeSession.status === 'COMPLETED' && (
+            {/* Lệnh xuất kích từ xa đang chờ người trực hiện trường nhận lệnh (10p) & kiểm tra thực địa (45p) */}
+            {(activeSession.backendStatus === 'DISPATCHED' ||
+              activeSession.backendStatus === 'QUEUED') &&
+              !activeSession.fieldConfirmed && (() => {
+                const expMs = activeSession.dispatchExpiresAt
+                  ? new Date(activeSession.dispatchExpiresAt).getTime()
+                  : 0;
+                const remainingSec = expMs > 0 ? Math.max(0, Math.floor((expMs - nowMs) / 1000)) : null;
+                const mins = remainingSec !== null ? Math.floor(remainingSec / 60) : 0;
+                const secs = remainingSec !== null ? remainingSec % 60 : 0;
+                const countdownText =
+                  remainingSec !== null
+                    ? `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+                    : null;
+                const isAcked = Boolean(activeSession.fieldAckAt);
+
+                return (
+                  <div className="fm-field-approval-box">
+                    <div className="fm-field-approval-head">
+                      <AlertTriangle size={15} />
+                      <span>
+                        {isAcked
+                          ? canFieldApprove
+                            ? 'Đang kiểm tra thực địa (tối đa 45 phút)'
+                            : 'Trạm đã nhận lệnh & đang đi kiểm tra thực địa'
+                          : canFieldApprove
+                            ? 'Có lệnh xuất kích từ xa — Cần nhận lệnh kiểm tra!'
+                            : 'Đã gửi lệnh — Đang chờ trạm nhận lệnh đi kiểm tra'}
+                      </span>
+                    </div>
+
+                    <div className="fm-sla-countdown">
+                      <Clock size={13} />
+                      <span>
+                        {countdownText
+                          ? isAcked
+                            ? `Thời hạn xử lý lệnh (45p): còn ${countdownText}`
+                            : `Hạn nhận lệnh (10p): còn ${countdownText}`
+                          : isAcked
+                            ? 'Thời hạn xử lý lệnh: tối đa 45 phút'
+                            : 'Hạn nhận lệnh: 10 phút (gửi lại lệnh mới để chạy đếm ngược)'}
+                      </span>
+                    </div>
+
+                    <div className="fm-field-route-summary">
+                      <div>
+                        Khu vực: <strong>{activeSession.zoneName}</strong> ({activeSession.waypoints.length} điểm bay)
+                      </div>
+                      {activeSession.waypoints.length > 0 && (
+                        <div>
+                          Độ cao lộ trình:{' '}
+                          <strong>
+                            {Math.min(...activeSession.waypoints.map((w) => w.altitudeM))}m –{' '}
+                            {Math.max(...activeSession.waypoints.map((w) => w.altitudeM))}m
+                          </strong>{' '}
+                          (kiểm tra dây điện / vật cản)
+                        </div>
+                      )}
+                      {activeSession.backendStatus === 'QUEUED' && (
+                        <div style={{ color: '#b45309', fontWeight: 600 }}>
+                          Lưu ý: Thiết bị UAV chưa bật trực trạm (--uav-standby).
+                        </div>
+                      )}
+                    </div>
+
+                    {canFieldApprove && (
+                      <div className="fm-field-approval-actions">
+                        {!isAcked ? (
+                          <button
+                            type="button"
+                            className="fm-clean-btn btn-solid-blue"
+                            onClick={() =>
+                              dispatch(
+                                acknowledgeUavMission({
+                                  missionId: activeSession.missionId,
+                                  operatorName: operatorDisplayName,
+                                }),
+                              )
+                            }
+                          >
+                            <ClipboardCheck size={14} />
+                            <span>Nhận lệnh &amp; Đi kiểm tra thực địa</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="fm-clean-btn btn-solid-green"
+                            onClick={() =>
+                              dispatch(
+                                dispatchUavMission({
+                                  missionId: activeSession.missionId,
+                                  fieldConfirmed: true,
+                                  requestedByRole: userRoles[0] || 'ROLE_OPERATOR',
+                                }),
+                              )
+                            }
+                          >
+                            <ShieldCheck size={14} />
+                            <span>Đã kiểm tra an toàn — Duyệt &amp; Bay ngay</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="fm-clean-btn btn-outline-danger"
+                          onClick={() => {
+                            setAbortReasonPreset(ABORT_REASON_PRESETS[0]);
+                            setAbortReasonCustom('');
+                            setEstimatedFixMinutes(15);
+                            setShowAbortModal(true);
+                          }}
+                        >
+                          <Ban size={14} />
+                          <span>Hủy / Tạm hoãn (Sự cố)</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+            {/* Khung thông báo Hết hạn lệnh (Quá 10p không nhận hoặc quá 45p xử lý) */}
+            {activeSession.status === 'EXPIRED' && (
+              <div className="fm-expired-box">
+                <div className="fm-expired-title">
+                  <Clock size={15} />
+                  <span>
+                    {activeSession.expireReason === 'NO_ACK_10M'
+                      ? canFieldApprove
+                        ? 'Đã quá 10 phút bạn không nhận lệnh kiểm tra'
+                        : 'Bên nông trại không nhận lệnh sau 10 phút'
+                      : 'Lệnh xuất kích đã quá hạn 45 phút'}
+                  </span>
+                </div>
+                <div className="fm-expired-detail">
+                  {activeSession.abortReason ||
+                    'Lệnh xuất kích đã tự động hết hiệu lực để tránh treo hệ thống.'}
+                </div>
+              </div>
+            )}
+
+            {/* Khung thông báo Tạm hoãn & Nút Đã giải quyết xong sự cố */}
+            {activeSession.status === 'ABORTED' && (
+              <div className="fm-aborted-box">
+                <div className="fm-aborted-title">
+                  <Ban size={15} />
+                  <span>Chuyến bay đang tạm hoãn để khắc phục sự cố</span>
+                </div>
+                <div className="fm-aborted-detail">
+                  <div>
+                    <strong>Lý do:</strong>{' '}
+                    {activeSession.abortReason || activeSession.errorReason || 'Trở ngại an toàn thực địa'}
+                  </div>
+                  {activeSession.estimatedFixMinutes && (
+                    <div>
+                      <strong>Dự kiến khắc phục:</strong> ~{activeSession.estimatedFixMinutes} phút
+                    </div>
+                  )}
+                </div>
+                {canFieldApprove ? (
+                  <button
+                    type="button"
+                    className="fm-clean-btn btn-solid-green"
+                    style={{ width: '100%', justifyContent: 'center', marginTop: '8px' }}
+                    onClick={async () => {
+                      await dispatch(
+                        resolveUavMissionIssue({
+                          missionId: activeSession.missionId,
+                          operatorName: operatorDisplayName,
+                        }),
+                      );
+                      dispatch(initFlightMonitorData());
+                    }}
+                  >
+                    <Wrench size={14} />
+                    <span>Đã giải quyết xong sự cố — Chờ lệnh xuất kích</span>
+                  </button>
+                ) : (
+                  <div className="fm-aborted-wait-note">
+                    Đang chờ người trực tại nông trại xử lý xong sự cố để mở lại lệnh bay.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Nút phát lệnh chính theo vai trò: Hiện trường bay ngay vs Từ xa gửi chờ duyệt */}
+            {activeSession.status !== 'ABORTED' &&
+              activeSession.status !== 'FLYING' &&
+              activeSession.status !== 'RETURNING' &&
+              !((activeSession.backendStatus === 'DISPATCHED' ||
+                activeSession.backendStatus === 'QUEUED') &&
+                !activeSession.fieldConfirmed) && (
+                <button
+                  type="button"
+                  className={`fm-clean-btn ${isFieldOperator ? 'btn-solid-green' : 'btn-solid-blue'}`}
+                  style={{ width: '100%', marginTop: '10px', justifyContent: 'center' }}
+                  onClick={() =>
+                    dispatch(
+                      dispatchUavMission({
+                        missionId: activeSession.missionId,
+                        fieldConfirmed: isFieldOperator,
+                        requestedByRole: userRoles[0] || 'ROLE_ADMIN',
+                      }),
+                    )
+                  }
+                >
+                  <Send size={14} />
+                  <span>
+                    {isFieldOperator
+                      ? 'Cất cánh ngay (Tại hiện trường)'
+                      : 'Gửi lệnh xuất kích (Chờ trạm duyệt)'}
+                  </span>
+                </button>
+              )}
+
+            {/* Nhật ký trực tiếp từng gói tin đang nhận khi máy bay đang bay (FLYING) */}
+            {activeSession.status === 'FLYING' && liveUavPackets.length > 0 && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  padding: '8px 10px',
+                  borderRadius: '8px',
+                  background: '#f0fdf4',
+                  border: '1px solid #bbf7d0',
+                  fontSize: '12px',
+                  color: '#166534',
+                }}
+              >
+                <strong>
+                  📡 Đã ghi nhận {liveUavPackets.length} gói tin (kèm năm-tháng-ngày giờ:phút:giây):
+                </strong>
+                <div style={{ marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                  {liveUavPackets.map((pkt) => (
+                    <div key={pkt.packetId} style={{ fontSize: '11.5px' }}>
+                      • <strong>{pkt.stationCode}</strong> — {pkt.receivedAt}
+                      {pkt.temperature !== null ? ` (${pkt.temperature.toFixed(1)}°C)` : ''}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Ngay khi máy bay chuyển sang BAY VỀ (RETURNING) hoặc COMPLETED -> Hiện bảng tổng hợp Excel để bấm tải ngay */}
+            {(activeSession.status === 'RETURNING' || activeSession.status === 'COMPLETED') &&
+              (activeSession.completedWaypoints > 0 ||
+                activeSession.progressPercent > 0 ||
+                liveUavPackets.length > 0 ||
+                aggregatedFlightRows.length > 0) && (
               <div className="fm-completed-export-box">
                 <div className="fm-completed-title">
-                  ✓ Chuyến bay đã hoàn tất! Bạn có thể tải ngay bảng kết quả:
+                  {activeSession.status === 'RETURNING'
+                    ? `✈ Máy bay đang bay về trạm — Đã tổng hợp xong ${
+                        aggregatedFlightRows.length || liveUavPackets.length || activeSession.packetsCollected
+                      } gói tin ra Excel!`
+                    : `✓ Chuyến bay hoàn tất — Bản tổng hợp ${
+                        aggregatedFlightRows.length || liveUavPackets.length || activeSession.packetsCollected
+                      } gói tin Excel đã sẵn sàng:`}
                 </div>
+                {(aggregatedFlightRows.length > 0 || liveUavPackets.length > 0) && (
+                  <div
+                    style={{
+                      fontSize: '11.5px',
+                      color: '#0f172a',
+                      background: '#ffffff',
+                      border: '1px solid #bbf7d0',
+                      borderRadius: '6px',
+                      padding: '6px 8px',
+                      marginBottom: '8px',
+                      maxHeight: '115px',
+                      overflowY: 'auto',
+                    }}
+                  >
+                    {aggregatedFlightRows.length > 0
+                      ? aggregatedFlightRows.map((row, idx) => (
+                          <div key={row.id} style={{ padding: '2px 0' }}>
+                            {idx + 1}. <strong>{row.sourceCode}</strong> — {row.timestamp}
+                            {typeof row.rawValues?.temperature === 'number'
+                              ? ` • ${Number(row.rawValues.temperature).toFixed(1)}°C`
+                              : ''}
+                          </div>
+                        ))
+                      : liveUavPackets.map((pkt, idx) => (
+                          <div key={pkt.packetId} style={{ padding: '2px 0' }}>
+                            {idx + 1}. <strong>{pkt.stationCode}</strong> — {pkt.receivedAt}
+                            {pkt.temperature !== null ? ` • ${pkt.temperature.toFixed(1)}°C` : ''}
+                          </div>
+                        ))}
+                  </div>
+                )}
                 <button
                   type="button"
                   className="fm-clean-btn btn-solid-green"
@@ -471,7 +1168,7 @@ export default function FlightMonitoringNote({
                   <span>
                     {downloadingExcel
                       ? 'Đang tạo file Excel...'
-                      : `Tải Excel chuyến bay ${activeSession.uavId} (.xls)`}
+                      : `Tải Excel tổng hợp ${activeSession.uavId} (.xls)`}
                   </span>
                 </button>
                 {onNavigateExportReview && (
@@ -488,6 +1185,9 @@ export default function FlightMonitoringNote({
               </div>
             )}
 
+            <div className="fm-hint-text" style={{ marginTop: '10px' }}>
+              Ghi nhận trạng thái thủ công khi mất sóng hiện trường (F16):
+            </div>
             <div className="fm-status-btn-row">
               <button
                 type="button"
@@ -538,11 +1238,11 @@ export default function FlightMonitoringNote({
             </div>
           </div>
 
-          {/* Pin & 4 nút giả lập pin nhanh */}
+          {/* Dung lượng Pin thực tế từ Telemetry */}
           <div className="fm-section-box">
             <div className="fm-box-header-inline">
               <span className="fm-box-label">
-                <Battery size={14} /> Dung lượng Pin
+                <Battery size={14} /> Dung lượng Pin (Telemetry)
               </span>
               <strong className={`fm-bat-big ${getBatteryClass(roundedBat)}`}>
                 {roundedBat}%
@@ -557,26 +1257,7 @@ export default function FlightMonitoringNote({
             </div>
 
             <div className="fm-hint-text">
-              Thử mức Pin (dưới 20% máy bay tự động quay về trạm):
-            </div>
-            <div className="fm-bat-preset-row">
-              {[92, 58, 24, 15].map((val) => (
-                <button
-                  key={val}
-                  type="button"
-                  className={`fm-bat-chip ${val <= 20 ? 'danger' : ''}`}
-                  onClick={() =>
-                    dispatch(
-                      adjustUavBatteryManual({
-                        uavId: activeSession.uavId,
-                        batteryPercent: val,
-                      }),
-                    )
-                  }
-                >
-                  {val}%
-                </button>
-              ))}
+              Dưới 20% khi đang bay, UAV tự động kích hoạt chế độ quay về trạm (RTH).
             </div>
           </div>
 
@@ -619,8 +1300,32 @@ export default function FlightMonitoringNote({
         <section className="fm-clean-card fm-map-section">
           <div className="fm-card-title-row">
             <div>
-              <h3>Bản đồ Đường bay Trực tiếp — {activeSession.zoneName}</h3>
-              <p>Theo dõi vị trí máy bay di chuyển qua các điểm Waypoints theo thời gian thực</p>
+              <h3>
+                Bản đồ Đường bay Trực tiếp —{' '}
+                {(zoneBounds[activeSession.zoneId] ?? ZONE_GEOFENCE_BOUNDS[activeSession.zoneId])?.label ?? activeSession.zoneName}
+              </h3>
+              <p>
+                {(() => {
+                  const inRange = getSensorsInUavRange(
+                    activeSession.latitude,
+                    activeSession.longitude,
+                    activeSession.zoneId,
+                    SENSOR_COLLECTION_RADIUS_M,
+                  );
+                  if (inRange.length > 0 && (activeSession.status === 'FLYING' || activeSession.status === 'RETURNING')) {
+                    return `Đang trong vùng thu (${SENSOR_COLLECTION_RADIUS_M}m): ${inRange.map((s) => s.code).join(', ')} — UAV đang nhận gói tin mới`;
+                  }
+                  const cov = analyzeRouteSensorCoverage(
+                    activeSession.waypoints,
+                    activeSession.zoneId,
+                    SENSOR_COLLECTION_RADIUS_M,
+                  );
+                  if (!cov.allCovered && activeSession.waypoints.length >= 2) {
+                    return `⚠ Cảnh báo: Đường bay bỏ sót ${cov.missedSensors.length}/${cov.totalSensors} vòng cảm biến (${SENSOR_COLLECTION_RADIUS_M}m) — Có nguy cơ mất gói tin`;
+                  }
+                  return `UAV chỉ thu được gói tin mới khi bay vào vòng tròn ${SENSOR_COLLECTION_RADIUS_M}m quanh cảm biến`;
+                })()}
+              </p>
             </div>
             <span className={`fm-mini-status ${activeStatusCfg.badgeClass}`}>
               ● {activeStatusCfg.label}
@@ -629,17 +1334,14 @@ export default function FlightMonitoringNote({
 
           <div className="fm-clean-map-box">
             <MapContainer
-              key={`${activeSession.uavId}-${activeSession.startedAt}`}
+              key={`${activeSession.uavId}-${activeSession.missionId}`}
               ref={monitorMapRef}
               center={[activeSession.latitude, activeSession.longitude]}
               zoom={15}
               scrollWheelZoom={true}
               style={{ height: '100%', width: '100%' }}
             >
-              <TileLayer
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-              />
+              <SmartMapTileLayers />
 
               <FitSessionRouteBounds
                 uavId={activeSession.uavId}
@@ -647,20 +1349,23 @@ export default function FlightMonitoringNote({
                 waypoints={activeSession.waypoints}
               />
 
-              {(() => {
-                const zBox = ZONE_GEOFENCE_BOUNDS[activeSession.zoneId] ?? ZONE_GEOFENCE_BOUNDS[1];
+              {Object.entries(zoneBounds).map(([idStr, zBox]) => {
+                const zNum = Number(idStr);
+                const isActive = zNum === activeSession.zoneId;
+                const zoneColor = zNum === 1 ? '#10b981' : zNum === 2 ? '#0ea5e9' : '#f59e0b';
                 return (
                   <Rectangle
+                    key={zNum}
                     bounds={[
                       [zBox.minLat, zBox.minLng],
                       [zBox.maxLat, zBox.maxLng],
                     ]}
                     pathOptions={{
-                      color: '#10b981',
-                      weight: 2,
+                      color: zoneColor,
+                      weight: isActive ? 2.5 : 1.5,
                       dashArray: '6 5',
-                      fillColor: '#10b981',
-                      fillOpacity: 0.08,
+                      fillColor: zoneColor,
+                      fillOpacity: isActive ? 0.12 : 0.04,
                     }}
                   >
                     <Popup>
@@ -669,7 +1374,80 @@ export default function FlightMonitoringNote({
                     </Popup>
                   </Rectangle>
                 );
-              })()}
+              })}
+
+              {Object.entries(IOT_VALLEY_SENSOR_COORDS).map(([code, coord]) => {
+                const zoneColor = coord.zoneId === 1 ? '#10b981' : coord.zoneId === 2 ? '#0ea5e9' : '#f59e0b';
+                const isActiveSensorZone = coord.zoneId === activeSession.zoneId;
+                const isPulsing = Boolean(pulsingStations[toStationCode(code)]);
+                const distFromUav = isActiveSensorZone
+                  ? haversineMeters(activeSession.latitude, activeSession.longitude, coord.lat, coord.lng)
+                  : Infinity;
+                const uavInCircle =
+                  isActiveSensorZone &&
+                  (activeSession.status === 'FLYING' || activeSession.status === 'RETURNING') &&
+                  distFromUav <= SENSOR_COLLECTION_RADIUS_M;
+                const routeCov = isActiveSensorZone
+                  ? analyzeRouteSensorCoverage(
+                      activeSession.waypoints,
+                      activeSession.zoneId,
+                      SENSOR_COLLECTION_RADIUS_M,
+                    ).byCode[code]
+                  : undefined;
+                const isMissedByRoute = Boolean(
+                  isActiveSensorZone && activeSession.waypoints.length >= 2 && routeCov && !routeCov.isCovered,
+                );
+                const circleColor = uavInCircle
+                  ? '#10b981'
+                  : isMissedByRoute
+                    ? '#ef4444'
+                    : isActiveSensorZone
+                      ? zoneColor
+                      : '#94a3b8';
+
+                return (
+                  <Fragment key={code}>
+                    <Circle
+                      center={[coord.lat, coord.lng]}
+                      radius={SENSOR_COLLECTION_RADIUS_M}
+                      interactive={false}
+                      pathOptions={{
+                        color: circleColor,
+                        weight: uavInCircle ? 2.5 : isActiveSensorZone ? 1.5 : 1,
+                        opacity: isActiveSensorZone ? 0.85 : 0.25,
+                        dashArray: uavInCircle ? undefined : '5 4',
+                        fillColor: circleColor,
+                        fillOpacity: uavInCircle ? 0.22 : isMissedByRoute ? 0.14 : isActiveSensorZone ? 0.08 : 0.03,
+                      }}
+                    />
+                    <CircleMarker
+                      center={[coord.lat, coord.lng]}
+                      radius={isPulsing ? 9 : isActiveSensorZone ? 5.5 : 4.5}
+                      pathOptions={{
+                        color: isPulsing ? '#fef08a' : '#ffffff',
+                        weight: isPulsing ? 3 : 1.5,
+                        fillColor: isPulsing ? '#f59e0b' : isMissedByRoute ? '#ef4444' : zoneColor,
+                        fillOpacity: isPulsing ? 1 : isActiveSensorZone ? 0.95 : 0.75,
+                      }}
+                    >
+                      <Tooltip direction="top" offset={[0, -5]}>
+                        <span>
+                          <strong>{code}</strong> · Vùng thu {SENSOR_COLLECTION_RADIUS_M}m
+                          {uavInCircle
+                            ? ' — ✓ UAV đang trong vùng thu'
+                            : isMissedByRoute
+                              ? ` — ⚠ Ngoài đường bay (cách ${routeCov?.minDistanceM}m)`
+                              : ''}
+                        </span>
+                      </Tooltip>
+                    </CircleMarker>
+                  </Fragment>
+                );
+              })}
+
+              {flyingEnvelopes.map((env) => (
+                <FlyingEnvelopeMarker key={env.id} item={env} />
+              ))}
 
               {routePositions.length > 1 && (
                 <Polyline
@@ -695,19 +1473,17 @@ export default function FlightMonitoringNote({
                 </Marker>
               ))}
 
-              <Marker
-                position={[activeSession.latitude, activeSession.longitude]}
-                icon={getUavLiveIcon(activeSession.status, activeSession.headingDeg)}
-              >
-                <Popup>
-                  <strong>
-                    {activeSession.uavId} — {activeSession.uavName}
-                  </strong>
-                  <div>
-                    Pin: {roundedBat}% • {activeStatusCfg.label}
-                  </div>
-                </Popup>
-              </Marker>
+              <SmoothUavMarker
+                key={activeSession.uavId}
+                latitude={activeSession.latitude}
+                longitude={activeSession.longitude}
+                status={activeSession.status}
+                headingDeg={activeSession.headingDeg}
+                uavId={activeSession.uavId}
+                uavName={activeSession.uavName}
+                batteryPercent={roundedBat}
+                statusLabel={activeStatusCfg.label}
+              />
             </MapContainer>
 
             {/* Nút quay nhanh về vùng trang trại & UAV đang giám sát */}
@@ -718,7 +1494,9 @@ export default function FlightMonitoringNote({
                 const map = monitorMapRef.current;
                 if (!map) return;
                 const zBox =
-                  ZONE_GEOFENCE_BOUNDS[activeSession.zoneId] ?? ZONE_GEOFENCE_BOUNDS[1];
+                  zoneBounds[activeSession.zoneId] ??
+                  ZONE_GEOFENCE_BOUNDS[activeSession.zoneId] ??
+                  ZONE_GEOFENCE_BOUNDS[1];
                 const bounds = L.latLngBounds([
                   [zBox.minLat, zBox.minLng],
                   [zBox.maxLat, zBox.maxLng],
@@ -858,7 +1636,9 @@ export default function FlightMonitoringNote({
               </div>
             ) : (
               visibleNotes.map((note) => {
-                const prioInfo = MISSION_NOTE_PRIORITY_LABELS[note.priority];
+                const prioInfo =
+                  MISSION_NOTE_PRIORITY_LABELS[note.priority] ??
+                  MISSION_NOTE_PRIORITY_LABELS.NORMAL;
                 return (
                   <article key={note.id} className="fm-clean-note-item">
                     <div className="fm-clean-note-head">
@@ -898,6 +1678,122 @@ export default function FlightMonitoringNote({
           </div>
         </section>
       </div>
+      {/* MODAL NHẬP LÝ DO TẠM HOÃN / HỦY CHUYẾN BAY TẠI TRẠM */}
+      {showAbortModal && activeSession && (
+        <div className="fm-modal-backdrop" onClick={() => !submittingAbort && setShowAbortModal(false)}>
+          <div className="fm-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="fm-modal-head">
+              <div>
+                <h3>Tạm hoãn xuất kích — Báo cáo sự cố thực địa</h3>
+                <p>
+                  Nhiệm vụ: <strong>{activeSession.missionName}</strong> ({activeSession.uavId})
+                </p>
+              </div>
+              <button
+                type="button"
+                className="fm-modal-close"
+                onClick={() => !submittingAbort && setShowAbortModal(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="fm-modal-body">
+              <label className="fm-modal-label">Chọn nhanh nguyên nhân thực địa:</label>
+              <div className="fm-abort-presets">
+                {ABORT_REASON_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`fm-abort-preset-btn ${abortReasonPreset === preset ? 'active' : ''}`}
+                    onClick={() => setAbortReasonPreset(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className={`fm-abort-preset-btn ${abortReasonPreset === 'OTHER' ? 'active' : ''}`}
+                  onClick={() => setAbortReasonPreset('OTHER')}
+                >
+                  Lý do khác (tự nhập bên dưới)
+                </button>
+              </div>
+
+              <label className="fm-modal-label" style={{ marginTop: '12px' }}>
+                Chi tiết sự cố {abortReasonPreset === 'OTHER' ? '(bắt buộc)' : '(tùy chọn bổ sung)'}:
+              </label>
+              <textarea
+                rows={2}
+                className="fm-modal-textarea"
+                placeholder="Ví dụ: Phát hiện dây điện sà thấp gần Waypoint #2, đang nhờ kỹ thuật nâng cao hoặc đổi lộ trình..."
+                value={abortReasonCustom}
+                onChange={(e) => setAbortReasonCustom(e.target.value)}
+              />
+
+              <label className="fm-modal-label" style={{ marginTop: '12px' }}>
+                Thời gian dự kiến khắc phục:
+              </label>
+              <div className="fm-fix-time-pills">
+                {[15, 30, 60, 120].map((mins) => (
+                  <button
+                    key={mins}
+                    type="button"
+                    className={`fm-fix-pill ${estimatedFixMinutes === mins ? 'active' : ''}`}
+                    onClick={() => setEstimatedFixMinutes(mins)}
+                  >
+                    {mins} phút
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="fm-modal-foot">
+              <button
+                type="button"
+                className="fm-clean-btn btn-outline-slate"
+                disabled={submittingAbort}
+                onClick={() => setShowAbortModal(false)}
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                className="fm-clean-btn btn-solid-danger"
+                disabled={submittingAbort || (abortReasonPreset === 'OTHER' && !abortReasonCustom.trim())}
+                onClick={async () => {
+                  const reasonText =
+                    abortReasonPreset === 'OTHER'
+                      ? abortReasonCustom.trim()
+                      : abortReasonCustom.trim()
+                        ? `${abortReasonPreset} — ${abortReasonCustom.trim()}`
+                        : abortReasonPreset;
+                  setSubmittingAbort(true);
+                  try {
+                    const result = await dispatch(
+                      abortUavMission({
+                        missionId: activeSession.missionId,
+                        reason: reasonText,
+                        estimatedFixMinutes,
+                        operatorName: operatorDisplayName,
+                      }),
+                    );
+                    if (abortUavMission.fulfilled.match(result)) {
+                      dispatch(initFlightMonitorData());
+                      setShowAbortModal(false);
+                    }
+                  } finally {
+                    setSubmittingAbort(false);
+                  }
+                }}
+              >
+                <Ban size={14} />
+                <span>{submittingAbort ? 'Đang gửi báo cáo...' : 'Xác nhận tạm hoãn chuyến bay'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

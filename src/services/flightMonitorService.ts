@@ -12,16 +12,78 @@
 
 import type {
   FlightMonitorStatus,
+  FlightReceivedPacketEntry,
   FlightWaypointNode,
   MissionNote,
+  MissionNoteCategory,
   MissionNoteDraft,
+  MissionNotePriority,
   UavFlightSession,
+  WaypointVisitState,
 } from '../types/flightMonitor';
 import { API_BASE_URL } from '../config/apiConfig';
+import { SENSOR_COLLECTION_RADIUS_M, getSensorsInUavRange } from './sensorCoverage';
 
 const MISSION_API_URL = `${API_BASE_URL}/missions`;
 const SESSIONS_STORAGE_KEY = 'smartfarm_flight_sessions_v5';
 const NOTES_STORAGE_KEY = 'smartfarm_mission_notes_v1';
+const RECEIVED_PACKETS_STORAGE_KEY = 'smartfarm_flight_received_packets_v1';
+
+/**
+ * Định dạng mốc thời gian sang đầy đủ Năm-Tháng-Ngày Giờ:Phút:Giây (YYYY-MM-DD HH:mm:ss) theo giờ địa phương.
+ */
+export function formatLocalYmdHms(input?: string | number | Date | null): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const formatDate = (d: Date) =>
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
+      d.getMinutes(),
+    )}:${pad(d.getSeconds())}`;
+
+  if (typeof input === 'number' && Number.isFinite(input) && input > 0) {
+    const ms = input < 1e12 ? input * 1000 : input;
+    return formatDate(new Date(ms));
+  }
+  if (input instanceof Date && !Number.isNaN(input.getTime())) {
+    return formatDate(input);
+  }
+  if (typeof input === 'string' && input.trim().length > 0) {
+    const raw = input.trim();
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(raw) && !/[Zz]|[+-]\d{2}:?\d{2}$/.test(raw)) {
+      return raw.replace('T', ' ').slice(0, 19);
+    }
+    if (/^\d{2}:\d{2}(:\d{2})?$/.test(raw)) {
+      const now = new Date();
+      const timeFull = raw.length === 5 ? `${raw}:00` : raw;
+      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${timeFull}`;
+    }
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return formatDate(parsed);
+    }
+  }
+  return formatDate(new Date());
+}
+
+export function loadStoredReceivedPackets(): Record<string, FlightReceivedPacketEntry[]> {
+  try {
+    const raw = localStorage.getItem(RECEIVED_PACKETS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, FlightReceivedPacketEntry[]>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveStoredReceivedPackets(
+  byUav: Record<string, FlightReceivedPacketEntry[]>,
+): void {
+  try {
+    localStorage.setItem(RECEIVED_PACKETS_STORAGE_KEY, JSON.stringify(byUav));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 /** Đọc JWT theo đúng key mà authService lưu khi đăng nhập */
 function getAccessToken(): string | null {
@@ -35,7 +97,7 @@ function getAccessToken(): string | null {
 async function missionApiRequest(
   url: string,
   init: { method?: string; headers?: Record<string, string>; body?: string } = {},
-  timeoutMs = 2500,
+  timeoutMs = 8000,
 ): Promise<Response> {
   const token = getAccessToken();
   const response = await fetch(url, {
@@ -149,8 +211,8 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
     missionId: 701,
     missionCode: 'MSN-2026-071',
     missionName: 'Tuần tra & Thu thập Viễn trắc Khu A (Ca sáng)',
-    uavId: 'UAV-001',
-    uavName: 'UAV Trinh sát 01',
+    uavId: 'UAV-ALPHA-01',
+    uavName: 'UAV Thu Thập Alpha 01',
     uavModel: 'DJI Matrice 300 RTK',
     zoneId: 1,
     zoneName: 'Khu A - Nhà Kính Cà Chua Công Nghệ Cao',
@@ -247,12 +309,12 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
   {
     missionId: 702,
     missionCode: 'MSN-2026-072',
-    missionName: 'Quét Độ ẩm đất & Mực nước Cánh đồng Khu B',
-    uavId: 'UAV-002',
-    uavName: 'UAV Giám sát 02',
-    uavModel: 'DJI Matrice 30T',
+    missionName: 'Quét Độ ẩm đất & Mực nước Khu Vực 2 - Đồng Nai',
+    uavId: 'UAV-BETA-02',
+    uavName: 'UAV Thu Thập Beta 02',
+    uavModel: 'DJI Agras T30',
     zoneId: 2,
-    zoneName: 'Khu B - Cánh Đồng Rau Thủy Canh',
+    zoneName: 'Khu Vực 2 - Đồng Nai (Đông Nam Bộ)',
     status: 'RETURNING',
     batteryPercent: 26,
     batteryVoltageV: 45.1,
@@ -262,10 +324,10 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
     speedMs: 9.5,
     headingDeg: 238,
     satellites: 16,
-    latitude: 11.9378,
-    longitude: 108.4668,
-    homeLatitude: 11.9374,
-    homeLongitude: 108.4654,
+    latitude: 10.9355,
+    longitude: 107.2324,
+    homeLatitude: 10.9334,
+    homeLongitude: 107.2319,
     currentWaypointOrder: 4,
     completedWaypoints: 3,
     totalWaypoints: 4,
@@ -283,9 +345,9 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
     waypoints: [
       {
         order: 1,
-        label: 'WP-01 • Trạm Gateway Khu B (Takeoff)',
-        latitude: 11.9374,
-        longitude: 108.4654,
+        label: 'WP-01 • Trạm Gateway Khu 2 Đồng Nai (TAKEOFF)',
+        latitude: 10.9334,
+        longitude: 107.2319,
         altitudeM: 35,
         targetSpeedMs: 9,
         visitState: 'COMPLETED',
@@ -295,9 +357,9 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
       },
       {
         order: 2,
-        label: 'WP-02 • Cảm biến Độ ẩm đất Giữa Thung lũng',
-        latitude: 11.9383,
-        longitude: 108.4658,
+        label: 'WP-02 • Cảm biến Độ ẩm đất Khu 2 (NORMAL)',
+        latitude: 10.9376,
+        longitude: 107.2319,
         altitudeM: 50,
         targetSpeedMs: 9.5,
         visitState: 'COMPLETED',
@@ -307,11 +369,11 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
       },
       {
         order: 3,
-        label: 'WP-03 • Trạm Quan trắc Đông Khu B',
-        latitude: 11.9382,
-        longitude: 108.4676,
-        altitudeM: 55,
-        targetSpeedMs: 9.5,
+        label: 'WP-03 • Trạm Quan trắc Đông Khu 2 (HOVER)',
+        latitude: 10.9376,
+        longitude: 107.2328,
+        altitudeM: 50,
+        targetSpeedMs: 9,
         visitState: 'COMPLETED',
         reachedAt: '08:09:10',
         collectedPackets: 76,
@@ -319,9 +381,9 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
       },
       {
         order: 4,
-        label: 'WP-04 • Bãi thu hồi Nam Khu B (Landing)',
-        latitude: 11.9373,
-        longitude: 108.4673,
+        label: 'WP-04 • Bãi thu hồi Khu 2 Đồng Nai (LANDING)',
+        latitude: 10.9334,
+        longitude: 107.2328,
         altitudeM: 25,
         targetSpeedMs: 6,
         visitState: 'ACTIVE',
@@ -334,12 +396,12 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
   {
     missionId: 703,
     missionCode: 'MSN-2026-073',
-    missionName: 'Đồng bộ Dữ liệu Offline Vườn Cây Ăn Quả Khu C',
-    uavId: 'UAV-003',
-    uavName: 'UAV Tuần tra 03',
-    uavModel: 'Autel EVO II Dual 640T',
+    missionName: 'Đồng bộ Dữ liệu Offline Khu Vực 3 - Sơn La (Mộc Châu)',
+    uavId: 'UAV-GAMMA-03',
+    uavName: 'UAV Thu Thập Gamma 03',
+    uavModel: 'DJI Mavic 3 Multispectral',
     zoneId: 3,
-    zoneName: 'Khu C - Vườn Cây Ăn Quả Đặc Sản',
+    zoneName: 'Khu Vực 3 - Sơn La (Mộc Châu)',
     status: 'COLLECTION_ERROR',
     batteryPercent: 58,
     batteryVoltageV: 47.4,
@@ -349,10 +411,10 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
     speedMs: 0.4,
     headingDeg: 112,
     satellites: 11,
-    latitude: 11.9364,
-    longitude: 108.4659,
-    homeLatitude: 11.9352,
-    homeLongitude: 108.4655,
+    latitude: 20.8289,
+    longitude: 104.6445,
+    homeLatitude: 20.8300,
+    homeLongitude: 104.6437,
     currentWaypointOrder: 2,
     completedWaypoints: 1,
     totalWaypoints: 4,
@@ -371,11 +433,11 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
     waypoints: [
       {
         order: 1,
-        label: 'WP-01 • Bãi phóng Khu C (Takeoff)',
-        latitude: 11.9352,
-        longitude: 108.4655,
+        label: 'WP-01 • Bãi phóng Khu 3 Sơn La (TAKEOFF)',
+        latitude: 20.8300,
+        longitude: 104.6437,
         altitudeM: 30,
-        targetSpeedMs: 7,
+        targetSpeedMs: 7.5,
         visitState: 'COMPLETED',
         reachedAt: '08:12:25',
         collectedPackets: 42,
@@ -383,11 +445,11 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
       },
       {
         order: 2,
-        label: 'WP-02 • Cụm Cảm biến Độ ẩm đất Khu C',
-        latitude: 11.9365,
-        longitude: 108.4659,
-        altitudeM: 42,
-        targetSpeedMs: 7.5,
+        label: 'WP-02 • Cụm Cảm biến Độ ẩm đất Mộc Châu (NORMAL)',
+        latitude: 20.8279,
+        longitude: 104.6444,
+        altitudeM: 45,
+        targetSpeedMs: 8,
         visitState: 'ERROR',
         reachedAt: '08:14:30',
         collectedPackets: 12,
@@ -395,11 +457,11 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
       },
       {
         order: 3,
-        label: 'WP-03 • Vườn Cây Ăn Quả Đông Nam',
-        latitude: 11.9364,
-        longitude: 108.4678,
+        label: 'WP-03 • Đồi Chè Ô Long Sơn La (HOVER)',
+        latitude: 20.8282,
+        longitude: 104.6454,
         altitudeM: 50,
-        targetSpeedMs: 7.5,
+        targetSpeedMs: 8,
         visitState: 'PENDING',
         reachedAt: null,
         collectedPackets: 0,
@@ -407,9 +469,9 @@ const INITIAL_FLIGHT_SESSIONS: UavFlightSession[] = [
       },
       {
         order: 4,
-        label: 'WP-04 • Trạm Thu hồi Khu C (Landing)',
-        latitude: 11.9353,
-        longitude: 108.4676,
+        label: 'WP-04 • Trạm Thu hồi Khu 3 Sơn La (LANDING)',
+        latitude: 20.8302,
+        longitude: 104.6448,
         altitudeM: 25,
         targetSpeedMs: 5,
         visitState: 'PENDING',
@@ -533,10 +595,17 @@ export function loadStoredSessions(): UavFlightSession[] {
         parsed.every(
           (s) =>
             s.uavId !== 'UAV-004' &&
-            s.latitude >= 11.934 &&
             s.zoneId >= 1 &&
             s.zoneId <= 3 &&
-            s.waypoints.every((w) => w.longitude >= 108.4645),
+            !(s.zoneId === 2 && s.latitude > 11.5) &&
+            !(s.zoneId === 3 && s.latitude < 15.0) &&
+            s.waypoints.every(
+              (w) =>
+                w.latitude >= 8 &&
+                w.latitude <= 24 &&
+                w.longitude >= 102 &&
+                w.longitude <= 110,
+            ),
         )
       ) {
         return parsed;
@@ -580,9 +649,9 @@ export interface PlannedMissionSyncPayload {
 }
 
 const MONITOR_ZONE_NAMES: Record<number, string> = {
-  1: 'Khu A - Nhà Kính Cà Chua Công Nghệ Cao',
-  2: 'Khu B - Cánh Đồng Rau Thủy Canh',
-  3: 'Khu C - Vườn Cây Ăn Quả Đặc Sản',
+  1: 'Khu Vực 1 - Đà Lạt (Lâm Đồng)',
+  2: 'Khu Vực 2 - Đồng Nai (Đông Nam Bộ)',
+  3: 'Khu Vực 3 - Sơn La (Mộc Châu)',
 };
 
 export function upsertPlannedRouteIntoSessions(
@@ -596,7 +665,7 @@ export function upsertPlannedRouteIntoSessions(
   }
 
   const nowIso = new Date().toISOString();
-  const timeStr = new Date().toTimeString().slice(0, 8);
+  const timeStr = formatLocalYmdHms(new Date());
 
   const nodes: FlightWaypointNode[] = payload.waypoints.map((wp, idx) => ({
     order: idx + 1,
@@ -725,7 +794,7 @@ function loadStoredNotes(): MissionNote[] {
         Array.isArray(parsed) &&
         parsed.every((n) => n.latitude >= 11.5)
       ) {
-        return parsed;
+        return parsed.map(normalizeMissionNote);
       }
     }
   } catch {
@@ -755,7 +824,7 @@ export function advanceFlightSessionTick(
   session: UavFlightSession,
 ): UavFlightSession {
   const nowIso = new Date().toISOString();
-  const timeStr = new Date().toTimeString().slice(0, 8);
+  const timeStr = formatLocalYmdHms(new Date());
 
   if (session.status === 'STANDBY' || session.status === 'COMPLETED') {
     return {
@@ -969,6 +1038,18 @@ export function advanceFlightSessionTick(
     Math.round(((completedSegs + routeAlpha) / totalSegments) * 100),
   );
 
+  // Chỉ cộng gói tin mới khi UAV thực sự bay vào vòng tròn bán kính thu sóng quanh cảm biến
+  const inSensorRange =
+    getSensorsInUavRange(interp.latitude, interp.longitude, session.zoneId, SENSOR_COLLECTION_RADIUS_M).length > 0;
+  const packetIncrement = inSensorRange ? 8 : 0;
+  if (!inSensorRange) {
+    updatedWaypoints = updatedWaypoints.map((wp, idx) =>
+      idx === targetIdx
+        ? { ...wp, collectedPackets: wps[targetIdx]?.collectedPackets ?? wp.collectedPackets }
+        : wp,
+    );
+  }
+
   // Nội suy LERP đầy đủ cho altitude & speed giữa 2 Waypoint (không nhảy cóc sang giá trị WP đích)
   const nextAltitude = Number(
     lerpScalar(activeFrom.altitudeM, activeTo.altitudeM, nextAlpha).toFixed(1),
@@ -1008,7 +1089,7 @@ export function advanceFlightSessionTick(
       10,
       session.estimatedRemainingSeconds - 4,
     ),
-    packetsCollected: session.packetsCollected + 8,
+    packetsCollected: session.packetsCollected + packetIncrement,
     lastTelemetryAt: nowIso,
     waypoints: updatedWaypoints,
   };
@@ -1016,58 +1097,457 @@ export function advanceFlightSessionTick(
 
 // ==================== 5. HYBRID API SERVICES CHO FLIGHT SESSIONS & MISSION NOTES ====================
 
-/**
- * Lấy danh sách các phiên bay trực tiếp của đội bay UAV
- */
-export async function fetchFlightSessions(): Promise<UavFlightSession[]> {
-  const localSessions = loadStoredSessions();
-  try {
-    // missionApiRequest ném lỗi với 4xx/5xx => chỉ parse JSON khi response.ok
-    const response = await missionApiRequest(`${API_BASE_URL}/uavs`);
-    // Đồng bộ trạng thái kết nối thực tế từ Backend nếu có
-    const backendUavs: unknown = await response.json();
-    if (Array.isArray(backendUavs) && backendUavs.length > 0) {
-      return localSessions;
-    }
-  } catch {
-    // Hybrid Fallback về dữ liệu phiên bay local
-  }
-  return localSessions;
+export interface DispatchMissionResult {
+  missionId: number;
+  missionName?: string;
+  uavCode?: string;
+  status: string;
+  dispatched: boolean;
+  uavOnline: boolean;
+  fieldConfirmed?: boolean;
+  dispatchedAt?: string;
+  dispatchExpiresAt?: string;
+  message: string;
+}
+
+interface BackendWaypointRaw {
+  orderIndex?: number;
+  order?: number;
+  latitude?: number;
+  longitude?: number;
+  altitude?: number;
+  speed?: number;
+  actionType?: string;
+  label?: string;
+  visitState?: string;
+  reachedAt?: string | null;
+}
+
+interface BackendUavInfoRaw {
+  code?: string;
+  name?: string;
+  model?: string;
+  batteryLevel?: number;
+  isConnected?: boolean;
+  status?: string;
+  latitude?: number;
+  longitude?: number;
+  altitude?: number;
+  speed?: number;
+  lastSeenAt?: string;
+}
+
+interface BackendMissionRaw {
+  id: number;
+  name?: string;
+  status?: string;
+  zoneId?: number;
+  uavId?: string;
+  uav?: BackendUavInfoRaw | null;
+  currentWaypointOrder?: number;
+  completedWaypoints?: number;
+  totalWaypoints?: number;
+  progressPercent?: number;
+  startedAt?: string | null;
+  lastTelemetryAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  fieldConfirmed?: boolean;
+  requestedByRole?: string | null;
+  abortReason?: string | null;
+  estimatedFixMinutes?: number | null;
+  abortedAt?: string | null;
+  dispatchedAt?: string | null;
+  fieldAckAt?: string | null;
+  dispatchExpiresAt?: string | null;
+  expireReason?: string | null;
+  waypoints?: BackendWaypointRaw[];
+}
+
+function mapBackendMissionStatus(rawStatus?: string): FlightMonitorStatus {
+  const s = String(rawStatus ?? '').toUpperCase();
+  if (s === 'FLYING' || s === 'IN_PROGRESS' || s === 'ACTIVE') return 'FLYING';
+  if (s === 'RETURNING') return 'RETURNING';
+  if (s === 'COLLECTION_ERROR' || s === 'FAILED' || s === 'ERROR') return 'COLLECTION_ERROR';
+  if (s === 'ABORTED' || s === 'CANCELLED') return 'ABORTED';
+  if (s === 'EXPIRED') return 'EXPIRED';
+  if (s === 'COMPLETED') return 'COMPLETED';
+  return 'STANDBY';
 }
 
 /**
- * Cập nhật trạng thái chuyến bay của UAV (Đang bay / Về trạm / Thu thập lỗi)
- * Đồng bộ với PATCH /api/v1/missions/{id}/status của Dev 2
+ * Lấy danh sách các nhiệm vụ bay THẬT từ Backend (/api/v1/missions & /api/v1/uavs).
+ * Không fallback về dữ liệu giả nếu DB trống hoặc mất kết nối máy chủ.
+ */
+export async function fetchFlightSessions(): Promise<UavFlightSession[] | null> {
+  try {
+    const [missionsResp, uavsResp] = await Promise.all([
+      missionApiRequest(`${MISSION_API_URL}`),
+      missionApiRequest(`${API_BASE_URL}/uavs`).catch(() => null),
+    ]);
+
+    const missionsJson = (await missionsResp.json().catch(() => null)) as
+      | { data?: BackendMissionRaw[] }
+      | BackendMissionRaw[]
+      | null;
+    const rawMissions = Array.isArray(missionsJson)
+      ? missionsJson
+      : Array.isArray(missionsJson?.data)
+        ? missionsJson.data
+        : [];
+
+    const uavMap = new Map<string, BackendUavInfoRaw>();
+    if (uavsResp) {
+      const uavsJson = (await uavsResp.json().catch(() => null)) as
+        | { data?: BackendUavInfoRaw[] }
+        | BackendUavInfoRaw[]
+        | null;
+      const rawUavs = Array.isArray(uavsJson)
+        ? uavsJson
+        : Array.isArray(uavsJson?.data)
+          ? uavsJson.data
+          : [];
+      for (const u of rawUavs) {
+        if (u.code) uavMap.set(u.code.toUpperCase(), u);
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const statusPriority = (raw?: string): number => {
+      const st = String(raw ?? '').toUpperCase();
+      if (st === 'FLYING' || st === 'IN_PROGRESS' || st === 'RETURNING') return 3;
+      if (st === 'DISPATCHED' || st === 'QUEUED') return 2;
+      return 1;
+    };
+
+    const missionActivityMs = (m: BackendMissionRaw): number => {
+      const candidates = [
+        m.lastTelemetryAt,
+        m.abortedAt ?? undefined,
+        m.dispatchedAt ?? undefined,
+        m.updatedAt,
+        m.createdAt,
+      ];
+      let best = 0;
+      for (const ts of candidates) {
+        if (!ts) continue;
+        const parsed = Date.parse(ts);
+        if (!Number.isNaN(parsed) && parsed > best) {
+          best = parsed;
+        }
+      }
+      return best;
+    };
+
+    // Sắp xếp ưu tiên nhiệm vụ đang bay / đang chờ duyệt, sau đó lấy nhiệm vụ có hoạt động mới nhất của từng UAV
+    const sortedMissions = [...rawMissions].sort((a, b) => {
+      const pDiff = statusPriority(b.status) - statusPriority(a.status);
+      if (pDiff !== 0) return pDiff;
+      const tDiff = missionActivityMs(b) - missionActivityMs(a);
+      return tDiff !== 0 ? tDiff : (b.id ?? 0) - (a.id ?? 0);
+    });
+
+    const latestMissionByUav = new Map<string, BackendMissionRaw>();
+    for (const m of sortedMissions) {
+      const uavCode = (m.uav?.code || m.uavId || 'UAV-ALPHA-01').toUpperCase();
+      if (uavMap.size > 0 && !uavMap.has(uavCode)) {
+        continue;
+      }
+      if (!latestMissionByUav.has(uavCode)) {
+        latestMissionByUav.set(uavCode, m);
+      }
+    }
+
+    return Array.from(latestMissionByUav.values())
+      .sort((a, b) => {
+        const codeA = (a.uav?.code || a.uavId || '').toUpperCase();
+        const codeB = (b.uav?.code || b.uavId || '').toUpperCase();
+        return codeA.localeCompare(codeB);
+      })
+      .map((m) => {
+      const uavCode = (m.uav?.code || m.uavId || 'UAV-ALPHA-01').toUpperCase();
+      const uav = m.uav ?? uavMap.get(uavCode);
+      const zoneId = typeof m.zoneId === 'number' ? m.zoneId : 1;
+      const wpsRaw = Array.isArray(m.waypoints) ? [...m.waypoints] : [];
+      wpsRaw.sort((a, b) => (a.orderIndex ?? a.order ?? 0) - (b.orderIndex ?? b.order ?? 0));
+
+      const waypoints: FlightWaypointNode[] = wpsRaw.map((w, idx) => {
+        const vsRaw = String(w.visitState ?? 'PENDING').toUpperCase();
+        const visitState: WaypointVisitState =
+          vsRaw === 'COMPLETED'
+            ? 'COMPLETED'
+            : vsRaw === 'ACTIVE'
+              ? 'ACTIVE'
+              : vsRaw === 'ERROR'
+                ? 'ERROR'
+                : 'PENDING';
+        const order = w.orderIndex ?? w.order ?? idx + 1;
+        const resolvedReachedAt = w.reachedAt
+          ? formatLocalYmdHms(w.reachedAt)
+          : visitState === 'COMPLETED' && m.lastTelemetryAt
+            ? formatLocalYmdHms(m.lastTelemetryAt)
+            : null;
+        return {
+          order,
+          label: w.label || `WP-${String(order).padStart(2, '0')} • ${w.actionType || 'WAYPOINT'}`,
+          latitude: typeof w.latitude === 'number' ? w.latitude : 11.9396,
+          longitude: typeof w.longitude === 'number' ? w.longitude : 108.4662,
+          altitudeM: typeof w.altitude === 'number' ? w.altitude : 30,
+          targetSpeedMs: typeof w.speed === 'number' ? w.speed : 8,
+          visitState,
+          reachedAt: resolvedReachedAt,
+          collectedPackets: visitState === 'COMPLETED' ? 1 : 0,
+          errorPackets: visitState === 'ERROR' ? 4 : 0,
+        };
+      });
+
+      const firstWp = waypoints[0];
+      const uavConnected = Boolean(uav?.isConnected);
+      const totalWps = waypoints.length > 0 ? waypoints.length : (m.totalWaypoints ?? 0);
+      const completedWps = Math.max(0, Math.min(totalWps, m.completedWaypoints ?? 0));
+      const currentWpOrder = totalWps > 0 ? Math.max(1, Math.min(totalWps, m.currentWaypointOrder ?? 1)) : 1;
+      const rawProgressPct = typeof m.progressPercent === 'number' ? Math.round(m.progressPercent) : 0;
+      const hasAnyVisitedWp = waypoints.some((w) => w.visitState === 'COMPLETED' || w.visitState === 'ACTIVE');
+      const isUnflownCompletedRecord =
+        String(m.status ?? '').toUpperCase() === 'COMPLETED' &&
+        totalWps > 0 &&
+        completedWps === 0 &&
+        rawProgressPct === 0 &&
+        !hasAnyVisitedWp;
+      const status = isUnflownCompletedRecord ? 'STANDBY' : mapBackendMissionStatus(m.status);
+      const isAwaitingTakeoffAtWp1 =
+        (status === 'STANDBY' ||
+          (String(m.status ?? '').toUpperCase() === 'DISPATCHED' &&
+            completedWps === 0 &&
+            rawProgressPct === 0)) &&
+        Boolean(firstWp);
+      const lat = isAwaitingTakeoffAtWp1
+        ? firstWp!.latitude
+        : (typeof uav?.latitude === 'number' ? uav.latitude : (firstWp?.latitude ?? 11.9389));
+      const lng = isAwaitingTakeoffAtWp1
+        ? firstWp!.longitude
+        : (typeof uav?.longitude === 'number' ? uav.longitude : (firstWp?.longitude ?? 108.4654));
+      const battery = typeof uav?.batteryLevel === 'number' ? Number(uav.batteryLevel.toFixed(1)) : 100;
+
+      return {
+        missionId: m.id,
+        missionCode: `MSN-${m.id}`,
+        missionName: m.name || `Nhiệm vụ #${m.id}`,
+        uavId: uavCode,
+        uavName: uav?.name || `UAV ${uavCode}`,
+        uavModel: uav?.model || 'Quadcopter-Agri',
+        zoneId,
+        zoneName: MONITOR_ZONE_NAMES[zoneId] || `Khu vực #${zoneId}`,
+        status,
+        batteryPercent: battery,
+        batteryVoltageV: Number((42 + (battery / 100) * 10.4).toFixed(1)),
+        batteryTempC: 30.0,
+        signalStrength: uavConnected ? 92 : 0,
+        altitudeM: typeof uav?.altitude === 'number' ? uav.altitude : 0,
+        speedMs: typeof uav?.speed === 'number' ? uav.speed : 0,
+        headingDeg: 0,
+        satellites: uavConnected ? 18 : 0,
+        latitude: lat,
+        longitude: lng,
+        homeLatitude: firstWp?.latitude ?? lat,
+        homeLongitude: firstWp?.longitude ?? lng,
+        currentWaypointOrder: currentWpOrder,
+        completedWaypoints: completedWps,
+        totalWaypoints: totalWps,
+        segmentProgress: 0,
+        progressPercent: typeof m.progressPercent === 'number' ? Math.round(m.progressPercent) : 0,
+        distanceTraveledM: 0,
+        totalRouteDistanceM: 450,
+        elapsedSeconds: 0,
+        estimatedRemainingSeconds: 120,
+        packetsCollected: waypoints.filter((w) => w.visitState === 'COMPLETED').length,
+        packetErrors: 0,
+        errorReason:
+          String(m.status ?? '').toUpperCase() === 'EXPIRED'
+            ? m.abortReason || 'Lệnh xuất kích đã hết hạn theo SLA (10p nhận lệnh / 45p xử lý)'
+            : String(m.status ?? '').toUpperCase() === 'ABORTED'
+              ? m.abortReason || 'Người trực trạm đã tạm hoãn chuyến bay để khắc phục sự cố thực địa'
+              : String(m.status ?? '').toUpperCase() === 'QUEUED'
+                ? `Đang xếp hàng (QUEUED): UAV ${uavCode} chưa kết nối trực tuyến`
+                : String(m.status ?? '').toUpperCase() === 'DISPATCHED'
+                  ? m.fieldConfirmed
+                    ? `Người trực hiện trường đã duyệt bay — UAV ${uavCode} đang chuẩn bị cất cánh`
+                    : m.fieldAckAt
+                      ? `Người trực trạm đã nhận lệnh & đang đi kiểm tra thực địa (tối đa 45 phút)`
+                      : `Đã gửi lệnh xuất kích — Chờ người trực nhận lệnh trong 10 phút`
+                  : null,
+        backendStatus: String(m.status ?? 'CREATED').toUpperCase(),
+        fieldConfirmed: Boolean(m.fieldConfirmed),
+        requestedByRole: m.requestedByRole ?? null,
+        abortReason: m.abortReason ?? null,
+        estimatedFixMinutes: m.estimatedFixMinutes ?? null,
+        abortedAt: m.abortedAt ?? null,
+        dispatchedAt: m.dispatchedAt ?? null,
+        fieldAckAt: m.fieldAckAt ?? null,
+        dispatchExpiresAt: m.dispatchExpiresAt ?? null,
+        expireReason: m.expireReason ?? null,
+        startedAt: m.startedAt || m.dispatchedAt || m.createdAt || nowIso,
+        lastTelemetryAt: m.lastTelemetryAt || uav?.lastSeenAt || nowIso,
+        waypoints,
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Phát lệnh xuất kích nhiệm vụ bay xuống trạm UAV:
+ * - fieldConfirmed = false: người ở xa gửi yêu cầu, chờ trạm kiểm tra & duyệt
+ * - fieldConfirmed = true : người trực hiện trường xác nhận an toàn, UAV bay ngay
+ */
+export async function dispatchMissionApi(
+  missionId: number,
+  options?: { fieldConfirmed?: boolean; requestedByRole?: string },
+): Promise<DispatchMissionResult> {
+  const response = await missionApiRequest(`${MISSION_API_URL}/${missionId}/dispatch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fieldConfirmed: Boolean(options?.fieldConfirmed),
+      requestedByRole: options?.requestedByRole ?? null,
+    }),
+  });
+  const json = (await response.json().catch(() => null)) as {
+    data?: DispatchMissionResult;
+    message?: string;
+  } | null;
+  if (json?.data) {
+    return json.data;
+  }
+  return {
+    missionId,
+    status: 'DISPATCHED',
+    dispatched: true,
+    uavOnline: true,
+    fieldConfirmed: Boolean(options?.fieldConfirmed),
+    message: json?.message || 'Đã gửi lệnh xuất kích nhiệm vụ.',
+  };
+}
+
+/**
+ * Người trực trạm hủy/tạm hoãn chuyến bay kèm lý do thực địa & thời gian dự kiến khắc phục.
+ */
+export async function abortMissionApi(
+  missionId: number,
+  reason: string,
+  estimatedFixMinutes?: number | null,
+  operatorName?: string,
+): Promise<{ abortReason: string; estimatedFixMinutes: number | null }> {
+  await missionApiRequest(`${MISSION_API_URL}/${missionId}/abort`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      reason,
+      estimatedFixMinutes: estimatedFixMinutes ?? null,
+      operatorName: operatorName ?? null,
+    }),
+  });
+  return {
+    abortReason: reason,
+    estimatedFixMinutes: estimatedFixMinutes ?? null,
+  };
+}
+
+/**
+ * Người trực trạm xác nhận đã giải quyết xong sự cố, đưa UAV về sẵn sàng nhận lệnh mới.
+ */
+export async function resolveMissionIssueApi(
+  missionId: number,
+  resolutionNote?: string,
+  operatorName?: string,
+): Promise<void> {
+  await missionApiRequest(`${MISSION_API_URL}/${missionId}/resolve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      resolutionNote: resolutionNote ?? null,
+      operatorName: operatorName ?? null,
+    }),
+  });
+}
+
+/**
+ * Người trực trạm xác nhận đã nhận lệnh đi kiểm tra thực địa (chuyển SLA 10p -> 45p).
+ */
+export async function acknowledgeMissionApi(
+  missionId: number,
+  operatorName?: string,
+): Promise<{ fieldAckAt?: string; dispatchExpiresAt?: string }> {
+  const response = await missionApiRequest(`${MISSION_API_URL}/${missionId}/acknowledge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ operatorName: operatorName ?? null }),
+  });
+  const json = (await response.json().catch(() => null)) as {
+    data?: { fieldAckAt?: string; dispatchExpiresAt?: string };
+  } | null;
+  return json?.data ?? {};
+}
+
+/**
+ * Gửi heartbeat trạm trực nông trại đang online khi tài khoản operator đăng nhập.
+ */
+export async function sendStationHeartbeatApi(uavCode: string): Promise<void> {
+  await missionApiRequest(`${API_BASE_URL}/uavs/${encodeURIComponent(uavCode)}/station-heartbeat`, {
+    method: 'POST',
+  });
+}
+
+/**
+ * Ghi nhận trạng thái nhiệm vụ thủ công từ hiện trường (F16).
  */
 export async function updateMissionFlightStatusApi(
   missionId: number,
   newStatus: FlightMonitorStatus,
 ): Promise<{ missionId: number; status: FlightMonitorStatus }> {
-  try {
-    await missionApiRequest(`${MISSION_API_URL}/${missionId}/status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: newStatus }),
-    });
-  } catch {
-    // Hybrid fallback (mạng lỗi hoặc HTTP 4xx/5xx): xử lý ngay tại Redux store & localStorage
-  }
+  await missionApiRequest(`${MISSION_API_URL}/${missionId}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: newStatus }),
+  });
   return { missionId, status: newStatus };
 }
 
-function normalizeMissionNote(raw: Partial<MissionNote>): MissionNote {
+function normalizeNotePriority(rawPriority?: string): MissionNotePriority {
+  const p = String(rawPriority ?? '').trim().toUpperCase();
+  if (p === 'URGENT' || p === 'CRITICAL') return 'URGENT';
+  if (p === 'IMPORTANT' || p === 'HIGH') return 'IMPORTANT';
+  return 'NORMAL';
+}
+
+function normalizeNoteCategory(rawCategory?: string): MissionNoteCategory {
+  const c = String(rawCategory ?? '').trim().toUpperCase();
+  if (
+    c === 'OBSERVATION' ||
+    c === 'INCIDENT' ||
+    c === 'BATTERY_LOG' ||
+    c === 'WEATHER' ||
+    c === 'MAINTENANCE'
+  ) {
+    return c;
+  }
+  return 'OBSERVATION';
+}
+
+export function normalizeMissionNote(raw: Partial<MissionNote>): MissionNote {
   const nowIso = new Date().toISOString();
   return {
     id: typeof raw.id === 'number' ? raw.id : Date.now(),
     missionId: typeof raw.missionId === 'number' ? raw.missionId : 701,
     missionCode: raw.missionCode || `MSN-${raw.missionId ?? 701}`,
     missionName: raw.missionName || 'Nhiệm vụ bay UAV',
-    uavId: raw.uavId || 'UAV-001',
-    uavName: raw.uavName || `UAV ${raw.uavId ?? '001'}`,
+    uavId: raw.uavId || 'UAV-ALPHA-01',
+    uavName: raw.uavName || `UAV ${raw.uavId ?? 'ALPHA-01'}`,
     zoneId: typeof raw.zoneId === 'number' ? raw.zoneId : 1,
     zoneName: raw.zoneName || `Khu vực #${raw.zoneId ?? 1}`,
-    category: raw.category || 'OBSERVATION',
-    priority: raw.priority || 'NORMAL',
+    category: normalizeNoteCategory(raw.category),
+    priority: normalizeNotePriority(raw.priority),
     title: raw.title || 'Ghi chú thực địa',
     content: raw.content || '',
     author: raw.author || 'Nguyễn Trường An (Operator)',
@@ -1075,7 +1555,7 @@ function normalizeMissionNote(raw: Partial<MissionNote>): MissionNote {
     latitude: typeof raw.latitude === 'number' ? raw.latitude : 11.9396,
     longitude: typeof raw.longitude === 'number' ? raw.longitude : 108.4662,
     batteryAtNote: typeof raw.batteryAtNote === 'number' ? raw.batteryAtNote : 80,
-    flightStatusAtNote: raw.flightStatusAtNote || 'FLYING',
+    flightStatusAtNote: mapBackendMissionStatus(raw.flightStatusAtNote || 'FLYING'),
     isPinned: Boolean(raw.isPinned),
     createdAt: raw.createdAt || nowIso,
     updatedAt: raw.updatedAt || raw.createdAt || nowIso,

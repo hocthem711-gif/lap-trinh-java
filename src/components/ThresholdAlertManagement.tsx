@@ -11,7 +11,7 @@ import {
   Droplets,
   Sprout,
   Sun,
-  Wind,
+  FlaskConical,
   Battery,
   Zap,
   RotateCcw,
@@ -63,7 +63,7 @@ const SENSOR_ICONS: Record<AlertSourceType, typeof Thermometer> = {
   HUMIDITY: Droplets,
   SOIL_MOISTURE: Sprout,
   LIGHT: Sun,
-  CO2: Wind,
+  PH: FlaskConical,
   UAV_BATTERY: Battery,
 };
 
