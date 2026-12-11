@@ -12,6 +12,8 @@ public class ThresholdResponse {
     private Double maxValue;
     private Double criticalMin;
     private Double criticalMax;
+    private Integer timeoutSeconds = 300;
+    private Double batteryLowThreshold = 20.0;
     private Boolean enabled = true;
     private Long zoneId;
     private String zoneName;
@@ -49,6 +51,12 @@ public class ThresholdResponse {
 
     public Double getCriticalMax() { return criticalMax; }
     public void setCriticalMax(Double criticalMax) { this.criticalMax = criticalMax; }
+
+    public Integer getTimeoutSeconds() { return timeoutSeconds != null ? timeoutSeconds : 300; }
+    public void setTimeoutSeconds(Integer timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
+
+    public Double getBatteryLowThreshold() { return batteryLowThreshold != null ? batteryLowThreshold : 20.0; }
+    public void setBatteryLowThreshold(Double batteryLowThreshold) { this.batteryLowThreshold = batteryLowThreshold; }
 
     public Boolean getEnabled() { return enabled != null ? enabled : true; }
     public void setEnabled(Boolean enabled) { this.enabled = enabled; }

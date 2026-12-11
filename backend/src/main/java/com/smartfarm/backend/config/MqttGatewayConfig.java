@@ -12,10 +12,14 @@ import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.eclipse.paho.client.mqttv3.*;
+import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -37,61 +41,112 @@ public class MqttGatewayConfig {
     @Value("${mqtt.client.id:SmartFarmGatewayBackend}")
     private String clientIdPrefix;
 
+    private static final String FALLBACK_PUBLIC_BROKER = "tcp://broker.hivemq.com:1883";
+
     // Rate Limiting: 3000ms / node (LTJ-12)
     private final ConcurrentHashMap<String, Long> lastMessageTimeMap = new ConcurrentHashMap<>();
     private static final long MIN_INTERVAL_MS = 3000;
 
     private MqttClient mqttClient;
+    private volatile boolean shuttingDown = false;
+
+    String resolveActiveBrokerUrl() {
+        String envBroker = System.getenv("MQTT_BROKER_URL");
+        if (envBroker != null && !envBroker.isBlank()) {
+            return envBroker.trim();
+        }
+        String configured = (brokerUrl != null && !brokerUrl.isBlank()) ? brokerUrl.trim() : "tcp://localhost:1883";
+        if (configured.contains("localhost:1883") || configured.contains("127.0.0.1:1883")) {
+            if (isLocalBrokerReachable("127.0.0.1", 1883)) {
+                return configured;
+            }
+            log.info("[MQTT GATEWAY] Mosquitto cục bộ (localhost:1883) chưa bật -> Tự động đồng bộ sang Broker chung: {}",
+                    FALLBACK_PUBLIC_BROKER);
+            return FALLBACK_PUBLIC_BROKER;
+        }
+        return configured;
+    }
+
+    private boolean isLocalBrokerReachable(String host, int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(host, port), 400);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
 
     @PostConstruct
     public void startMqttSubscriber() {
-        new Thread(() -> {
-            try {
-                String clientId = clientIdPrefix + "_" + System.currentTimeMillis();
-                mqttClient = new MqttClient(brokerUrl, clientId);
+        Thread initThread = new Thread(() -> {
+            while (!shuttingDown && !Thread.currentThread().isInterrupted()) {
+                String activeBroker = resolveActiveBrokerUrl();
+                try {
+                    String clientId = clientIdPrefix + "_" + System.currentTimeMillis();
+                    mqttClient = new MqttClient(activeBroker, clientId, new MemoryPersistence());
 
-                MqttConnectOptions options = new MqttConnectOptions();
-                options.setCleanSession(true);
-                options.setConnectionTimeout(5);
-                options.setAutomaticReconnect(true);
+                    MqttConnectOptions options = new MqttConnectOptions();
+                    options.setCleanSession(true);
+                    options.setConnectionTimeout(8);
+                    options.setKeepAliveInterval(20);
+                    options.setAutomaticReconnect(true);
 
-                mqttClient.setCallback(new MqttCallbackExtended() {
-                    @Override
-                    public void connectComplete(boolean reconnect, String serverURI) {
-                        log.info("[MQTT GATEWAY] Kết nối thành công tới Broker: {} (reconnect: {})", serverURI, reconnect);
-                        try {
-                            mqttClient.subscribe(new String[]{"iot/sensors/#", "iot/ltj/sensor/#", "iot/ltj/uav/telemetry", "iot/ltj/sync/#"},
-                                    new int[]{1, 1, 1, 1});
-                            log.info("[MQTT GATEWAY] Đã đăng ký lắng nghe topics: iot/sensors/#, iot/ltj/sensor/#, iot/ltj/uav/telemetry, iot/ltj/sync/#");
-                        } catch (MqttException e) {
-                            log.error("[MQTT GATEWAY] Đăng ký topic thất bại: {}", e.getMessage());
+                    mqttClient.setCallback(new MqttCallbackExtended() {
+                        @Override
+                        public void connectComplete(boolean reconnect, String serverURI) {
+                            log.info("[MQTT GATEWAY] Kết nối thành công tới Broker: {} (reconnect: {})", serverURI, reconnect);
+                            try {
+                                mqttClient.subscribe(
+                                        new String[]{
+                                                "iot/sensors/#",
+                                                "iot/ltj/sensor/#",
+                                                "iot/ltj/uav/telemetry",
+                                                "iot/ltj/uav/collected",
+                                                "iot/ltj/sync/#"
+                                        },
+                                        new int[]{1, 1, 1, 1, 1});
+                                log.info("[MQTT GATEWAY] Đã đăng ký lắng nghe topics: iot/sensors/#, iot/ltj/sensor/#, iot/ltj/uav/telemetry, iot/ltj/uav/collected, iot/ltj/sync/#");
+                            } catch (MqttException e) {
+                                log.error("[MQTT GATEWAY] Đăng ký topic thất bại: {}", e.getMessage());
+                            }
                         }
-                    }
 
-                    @Override
-                    public void connectionLost(Throwable cause) {
-                        log.warn("[MQTT GATEWAY] Mất kết nối tới MQTT Broker: {}", cause != null ? cause.getMessage() : "Unknown");
-                    }
+                        @Override
+                        public void connectionLost(Throwable cause) {
+                            log.warn("[MQTT GATEWAY] Mất kết nối tới MQTT Broker: {}", cause != null ? cause.getMessage() : "Unknown");
+                        }
 
-                    @Override
-                    public void messageArrived(String topic, MqttMessage message) {
-                        handleIncomingMqttMessage(topic, message);
-                    }
+                        @Override
+                        public void messageArrived(String topic, MqttMessage message) {
+                            handleIncomingMqttMessage(topic, message);
+                        }
 
-                    @Override
-                    public void deliveryComplete(IMqttDeliveryToken token) {
-                    }
-                });
+                        @Override
+                        public void deliveryComplete(IMqttDeliveryToken token) {
+                        }
+                    });
 
-                log.info("[MQTT GATEWAY] Đang kết nối tới MQTT Broker tại {}...", brokerUrl);
-                mqttClient.connect(options);
+                    log.info("[MQTT GATEWAY] Đang kết nối tới MQTT Broker tại {}...", activeBroker);
+                    mqttClient.connect(options);
+                    return;
 
-            } catch (MqttException e) {
-                log.warn("[MQTT GATEWAY] Chưa thể kết nối MQTT Broker ({}). Hệ thống vẫn hoạt động qua REST API: {}", brokerUrl, e.getMessage());
-            } catch (Exception ex) {
-                log.error("[MQTT GATEWAY] Khởi tạo MQTT Gateway gặp lỗi: {}", ex.getMessage());
+                } catch (MqttException e) {
+                    log.warn("[MQTT GATEWAY] Chưa thể kết nối MQTT Broker ({}): {}. Tự động thử lại sau 10 giây...",
+                            activeBroker, e.getMessage());
+                } catch (Exception ex) {
+                    log.error("[MQTT GATEWAY] Khởi tạo MQTT Gateway gặp lỗi: {}. Thử lại sau 10 giây...", ex.getMessage());
+                }
+
+                try {
+                    Thread.sleep(10_000L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
-        }, "MqttGateway-Init-Thread").start();
+        }, "MqttGateway-Init-Thread");
+        initThread.setDaemon(true);
+        initThread.start();
     }
 
     void handleIncomingMqttMessage(String topic, MqttMessage message) {
@@ -106,6 +161,14 @@ public class MqttGatewayConfig {
             if ("iot/ltj/uav/telemetry".equalsIgnoreCase(topic)) {
                 UavTelemetryPayload uavPayload = objectMapper.readValue(payload, UavTelemetryPayload.class);
                 uavService.ingestRealtimeTelemetry(uavPayload);
+                return;
+            }
+
+            // 1b. Nếu là sự kiện UAV vừa thu thập gói tin từ trạm cảm biến thực địa qua sóng RF
+            if ("iot/ltj/uav/collected".equalsIgnoreCase(topic)) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> eventPayload = objectMapper.readValue(payload, Map.class);
+                uavService.handleSensorCollectionEvent(eventPayload);
                 return;
             }
 
@@ -196,6 +259,7 @@ public class MqttGatewayConfig {
 
     @PreDestroy
     public void cleanup() {
+        shuttingDown = true;
         if (mqttClient != null && mqttClient.isConnected()) {
             try {
                 mqttClient.disconnect();

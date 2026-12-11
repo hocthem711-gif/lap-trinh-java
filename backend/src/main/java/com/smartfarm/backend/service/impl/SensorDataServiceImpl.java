@@ -8,20 +8,26 @@ import com.smartfarm.backend.entity.Sensor;
 import com.smartfarm.backend.entity.SensorData;
 import com.smartfarm.backend.entity.SensorStatus;
 import com.smartfarm.backend.entity.SensorType;
+import com.smartfarm.backend.entity.SyncLog;
 import com.smartfarm.backend.entity.Zone;
 import com.smartfarm.backend.exception.ResourceNotFoundException;
 import com.smartfarm.backend.repository.AlertRepository;
 import com.smartfarm.backend.repository.SensorDataRepository;
 import com.smartfarm.backend.repository.SensorRepository;
+import com.smartfarm.backend.repository.SyncLogRepository;
 import com.smartfarm.backend.repository.ZoneRepository;
 import com.smartfarm.backend.service.SensorDataService;
+import com.smartfarm.backend.service.TelemetryRealtimeService;
+import com.smartfarm.backend.service.ThresholdEvaluationService;
 import com.smartfarm.backend.validation.SensorDataValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -43,29 +49,44 @@ public class SensorDataServiceImpl implements SensorDataService {
     private final ZoneRepository zoneRepository;
     private final AlertRepository alertRepository;
     private final SensorDataValidator sensorDataValidator;
-    private final com.smartfarm.backend.service.TelemetryRealtimeService telemetryRealtimeService;
+    private final TelemetryRealtimeService telemetryRealtimeService;
+    private final ThresholdEvaluationService thresholdEvaluationService;
+    private final SyncLogRepository syncLogRepository;
 
     public SensorDataServiceImpl(SensorRepository sensorRepository,
                                  SensorDataRepository sensorDataRepository,
                                  ZoneRepository zoneRepository,
                                  AlertRepository alertRepository,
                                  SensorDataValidator sensorDataValidator) {
-        this(sensorRepository, sensorDataRepository, zoneRepository, alertRepository, sensorDataValidator, null);
+        this(sensorRepository, sensorDataRepository, zoneRepository, alertRepository, sensorDataValidator, null, null, null);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public SensorDataServiceImpl(SensorRepository sensorRepository,
                                  SensorDataRepository sensorDataRepository,
                                  ZoneRepository zoneRepository,
                                  AlertRepository alertRepository,
                                  SensorDataValidator sensorDataValidator,
-                                 @org.springframework.lang.Nullable com.smartfarm.backend.service.TelemetryRealtimeService telemetryRealtimeService) {
+                                 @Nullable TelemetryRealtimeService telemetryRealtimeService) {
+        this(sensorRepository, sensorDataRepository, zoneRepository, alertRepository, sensorDataValidator, telemetryRealtimeService, null, null);
+    }
+
+    @Autowired
+    public SensorDataServiceImpl(SensorRepository sensorRepository,
+                                 SensorDataRepository sensorDataRepository,
+                                 ZoneRepository zoneRepository,
+                                 AlertRepository alertRepository,
+                                 SensorDataValidator sensorDataValidator,
+                                 @Nullable TelemetryRealtimeService telemetryRealtimeService,
+                                 @Nullable ThresholdEvaluationService thresholdEvaluationService,
+                                 @Nullable SyncLogRepository syncLogRepository) {
         this.sensorRepository = sensorRepository;
         this.sensorDataRepository = sensorDataRepository;
         this.zoneRepository = zoneRepository;
         this.alertRepository = alertRepository;
         this.sensorDataValidator = sensorDataValidator;
         this.telemetryRealtimeService = telemetryRealtimeService;
+        this.thresholdEvaluationService = thresholdEvaluationService;
+        this.syncLogRepository = syncLogRepository;
     }
 
     @Override
@@ -73,6 +94,10 @@ public class SensorDataServiceImpl implements SensorDataService {
     public SensorDataResponse ingestData(SensorDataIngestRequest request) {
         Sensor sensor = sensorRepository.findBySensorCode(request.getSensorCode())
                 .orElseThrow(() -> new ResourceNotFoundException("Sensor", "sensorCode", request.getSensorCode()));
+
+        if (sensor.getStatus() == SensorStatus.MAINTENANCE) {
+            throw new IllegalArgumentException("Cảm biến " + sensor.getSensorCode() + " đang ở chế độ bảo trì (MAINTENANCE)");
+        }
 
         LocalDateTime recordedAt = request.getRecordedAt() != null ? request.getRecordedAt() : LocalDateTime.now();
 
@@ -95,24 +120,28 @@ public class SensorDataServiceImpl implements SensorDataService {
             return existing.map(this::toResponse).orElse(null);
         }
 
-        // 3. Chuẩn hóa đơn vị đo
+        // 3. Kích hoạt trạng thái ACTIVE khi cảm biến thực tế phát dữ liệu
+        markSensorActiveIfInactive(sensor);
+
+        // 4. Chuẩn hóa đơn vị đo
         String unit = request.getUnit();
         if (unit == null || unit.trim().isEmpty()) {
             unit = getDefaultUnit(sensor.getSensorType());
         }
 
-        String status = (request.getStatus() != null && !request.getStatus().trim().isEmpty())
-                ? request.getStatus()
-                : "NORMAL";
+        // 5. Tự động kiểm tra ngưỡng cảnh báo & pin yếu (F08, F09, F10)
+        String evaluatedStatus = evaluateThresholdStatus(
+                sensor, request.getValue(), unit, request.getBatteryLevel(), request.getStatus());
 
         SensorData sensorData = new SensorData(
                 request.getValue(),
                 unit,
                 request.getBatteryLevel(),
-                status,
+                evaluatedStatus,
                 recordedAt,
                 sensor
         );
+        applySingleMetricColumn(sensorData, sensor.getSensorType(), request.getValue());
 
         SensorData savedData = sensorDataRepository.save(sensorData);
         log.info("Thu nạp thành công: {} = {}{} ({})",
@@ -134,32 +163,49 @@ public class SensorDataServiceImpl implements SensorDataService {
     public List<SensorDataResponse> ingestSimulatorPayload(IoTSimulatorPayload payload) {
         List<SensorDataResponse> responses = new ArrayList<>();
 
-        LocalDateTime recordedAt;
-        if (payload.getTimestamp() > 0) {
-            recordedAt = LocalDateTime.ofInstant(
-                    Instant.ofEpochSecond(payload.getTimestamp()),
-                    ZoneId.systemDefault()
-            );
-        } else {
-            recordedAt = LocalDateTime.now();
-        }
+        LocalDateTime recordedAt = payload.getTimestamp() > 0
+                ? LocalDateTime.ofInstant(Instant.ofEpochSecond(payload.getTimestamp()), ZoneId.systemDefault())
+                : LocalDateTime.now();
 
         String deviceId = payload.getDeviceId();
         Long zoneId = payload.getZoneId();
-        String status = payload.getStatus() != null ? payload.getStatus() : "NORMAL";
+        String fallbackStatus = payload.getStatus() != null ? payload.getStatus() : "NORMAL";
+        Double batteryLevel = payload.getBatteryLevel() != null ? payload.getBatteryLevel() : 100.0;
 
         Zone zone = zoneId != null ? zoneRepository.findById(zoneId).orElse(null) : null;
 
-        ingestSingleMetric(deviceId + "-TEMP", SensorType.TEMPERATURE, payload.getTemperature(), "°C", status, recordedAt, zone)
-                .ifPresent(responses::add);
-        ingestSingleMetric(deviceId + "-HUM", SensorType.HUMIDITY, payload.getHumidity(), "%", status, recordedAt, zone)
-                .ifPresent(responses::add);
-        ingestSingleMetric(deviceId + "-SOIL", SensorType.SOIL_MOISTURE, payload.getSoilMoisture(), "%", status, recordedAt, zone)
-                .ifPresent(responses::add);
-        ingestSingleMetric(deviceId + "-LIGHT", SensorType.LIGHT, payload.getLight(), "lux", status, recordedAt, zone)
-                .ifPresent(responses::add);
+        Double validTemp = validateMetricOrNull(SensorType.TEMPERATURE, payload.getTemperature(), batteryLevel, recordedAt);
+        Double validHum = validateMetricOrNull(SensorType.HUMIDITY, payload.getHumidity(), batteryLevel, recordedAt);
+        Double validSoil = validateMetricOrNull(SensorType.SOIL_MOISTURE, payload.getSoilMoisture(), batteryLevel, recordedAt);
+        Double validLight = validateMetricOrNull(SensorType.LIGHT, payload.getLight(), batteryLevel, recordedAt);
+        Double validPh = validateMetricOrNull(SensorType.PH, payload.getPh(), batteryLevel, recordedAt);
 
-        log.info("Đã xử lý telemetry simulator từ device '{}' ({} chỉ số)", deviceId, responses.size());
+        ingestSingleMetric(deviceId + "-TEMP", SensorType.TEMPERATURE, validTemp, "°C", batteryLevel, fallbackStatus, recordedAt, zone,
+                validTemp, validHum, validSoil, validLight, validPh).ifPresent(responses::add);
+        ingestSingleMetric(deviceId + "-HUM", SensorType.HUMIDITY, validHum, "%", batteryLevel, fallbackStatus, recordedAt, zone,
+                validTemp, validHum, validSoil, validLight, validPh).ifPresent(responses::add);
+        ingestSingleMetric(deviceId + "-SOIL", SensorType.SOIL_MOISTURE, validSoil, "%", batteryLevel, fallbackStatus, recordedAt, zone,
+                validTemp, validHum, validSoil, validLight, validPh).ifPresent(responses::add);
+        ingestSingleMetric(deviceId + "-LIGHT", SensorType.LIGHT, validLight, "lux", batteryLevel, fallbackStatus, recordedAt, zone,
+                validTemp, validHum, validSoil, validLight, validPh).ifPresent(responses::add);
+        ingestSingleMetric(deviceId + "-PH", SensorType.PH, validPh, "pH", batteryLevel, fallbackStatus, recordedAt, zone,
+                validTemp, validHum, validSoil, validLight, validPh).ifPresent(responses::add);
+
+        if (responses.isEmpty() && deviceId != null) {
+            sensorRepository.findBySensorCode(deviceId).ifPresent(directSensor -> {
+                Double primaryVal = resolvePrimaryValueByType(directSensor.getSensorType(), validTemp, validHum, validSoil, validLight, validPh);
+                if (primaryVal != null && directSensor.getStatus() != SensorStatus.MAINTENANCE
+                        && !sensorDataRepository.existsBySensorIdAndRecordedAt(directSensor.getId(), recordedAt)) {
+                    markSensorActiveIfInactive(directSensor);
+                    String evaluatedStatus = evaluateFullPacketStatus(directSensor, validTemp, validHum, validSoil, validLight, validPh, batteryLevel, fallbackStatus);
+                    SensorData sd = new SensorData(primaryVal, getDefaultUnit(directSensor.getSensorType()), batteryLevel, evaluatedStatus, recordedAt, directSensor);
+                    applyPacketMetrics(sd, validTemp, validHum, validSoil, validLight, validPh);
+                    responses.add(toResponse(sensorDataRepository.save(sd)));
+                }
+            });
+        }
+
+        log.info("Đã xử lý telemetry từ nút cảm biến '{}' ({} chỉ số hợp lệ)", deviceId, responses.size());
 
         if (telemetryRealtimeService != null) {
             for (SensorDataResponse resp : responses) {
@@ -197,15 +243,24 @@ public class SensorDataServiceImpl implements SensorDataService {
             Zone zone = item.getZoneId() != null
                     ? zoneCache.computeIfAbsent(item.getZoneId(), id -> zoneRepository.findById(id).orElse(null))
                     : null;
-            String status = item.getStatus() != null ? item.getStatus() : "NORMAL";
+            String fallbackStatus = item.getStatus() != null ? item.getStatus() : "NORMAL";
+            Double batteryLevel = item.getBatteryLevel() != null ? item.getBatteryLevel() : 100.0;
+
+            Double validTemp = validateMetricOrNull(SensorType.TEMPERATURE, item.getTemperature(), batteryLevel, recordedAt);
+            Double validHum = validateMetricOrNull(SensorType.HUMIDITY, item.getHumidity(), batteryLevel, recordedAt);
+            Double validSoil = validateMetricOrNull(SensorType.SOIL_MOISTURE, item.getSoilMoisture(), batteryLevel, recordedAt);
+            Double validLight = validateMetricOrNull(SensorType.LIGHT, item.getLight(), batteryLevel, recordedAt);
+            Double validPh = validateMetricOrNull(SensorType.PH, item.getPh(), batteryLevel, recordedAt);
 
             Object[][] metrics = {
-                    { item.getDeviceId() + "-TEMP", SensorType.TEMPERATURE, item.getTemperature(), "°C" },
-                    { item.getDeviceId() + "-HUM", SensorType.HUMIDITY, item.getHumidity(), "%" },
-                    { item.getDeviceId() + "-SOIL", SensorType.SOIL_MOISTURE, item.getSoilMoisture(), "%" },
-                    { item.getDeviceId() + "-LIGHT", SensorType.LIGHT, item.getLight(), "lux" }
+                    { item.getDeviceId() + "-TEMP",  SensorType.TEMPERATURE,   validTemp,  "°C" },
+                    { item.getDeviceId() + "-HUM",   SensorType.HUMIDITY,      validHum,   "%" },
+                    { item.getDeviceId() + "-SOIL",  SensorType.SOIL_MOISTURE, validSoil,  "%" },
+                    { item.getDeviceId() + "-LIGHT", SensorType.LIGHT,         validLight, "lux" },
+                    { item.getDeviceId() + "-PH",    SensorType.PH,            validPh,    "pH" }
             };
 
+            boolean matchedAnySuffixed = false;
             for (Object[] m : metrics) {
                 String code = (String) m[0];
                 SensorType type = (SensorType) m[1];
@@ -214,12 +269,9 @@ public class SensorDataServiceImpl implements SensorDataService {
 
                 if (val == null) continue;
 
-                Sensor sensor = sensorCache.computeIfAbsent(code, c -> findOrCreateSensor(c, type, zone));
-                if (sensor == null) continue;
-
-                if (!sensorDataValidator.validateReading(type, val, null, recordedAt).isValid()) {
-                    continue;
-                }
+                Sensor sensor = sensorCache.computeIfAbsent(code, c -> findRegisteredSensor(c, type, zone));
+                if (sensor == null || sensor.getStatus() == SensorStatus.MAINTENANCE) continue;
+                matchedAnySuffixed = true;
 
                 String dedupKey = sensor.getId() + "_" + recordedAt;
                 if (seenKeys.contains(dedupKey) || sensorDataRepository.existsBySensorIdAndRecordedAt(sensor.getId(), recordedAt)) {
@@ -227,13 +279,68 @@ public class SensorDataServiceImpl implements SensorDataService {
                     continue;
                 }
 
+                markSensorActiveIfInactive(sensor);
+                String evaluatedStatus = evaluateFullPacketStatus(sensor, validTemp, validHum, validSoil, validLight, validPh, batteryLevel, fallbackStatus);
+
                 seenKeys.add(dedupKey);
-                toSave.add(new SensorData(val, unit, 100.0, status, recordedAt, sensor));
+                SensorData packetData = new SensorData(val, unit, batteryLevel, evaluatedStatus, recordedAt, sensor);
+                applyPacketMetrics(packetData, validTemp, validHum, validSoil, validLight, validPh);
+                toSave.add(packetData);
+            }
+
+            if (!matchedAnySuffixed && item.getDeviceId() != null) {
+                Sensor directSensor = sensorCache.computeIfAbsent(item.getDeviceId(),
+                        c -> sensorRepository.findBySensorCode(c).orElse(null));
+                if (directSensor != null && directSensor.getStatus() != SensorStatus.MAINTENANCE) {
+                    Double primaryVal = resolvePrimaryValueByType(directSensor.getSensorType(), validTemp, validHum, validSoil, validLight, validPh);
+                    if (primaryVal != null) {
+                        String dedupKey = directSensor.getId() + "_" + recordedAt;
+                        if (seenKeys.contains(dedupKey) || sensorDataRepository.existsBySensorIdAndRecordedAt(directSensor.getId(), recordedAt)) {
+                            totalDuplicatesSkipped++;
+                        } else {
+                            markSensorActiveIfInactive(directSensor);
+                            String evaluatedStatus = evaluateFullPacketStatus(directSensor, validTemp, validHum, validSoil, validLight, validPh, batteryLevel, fallbackStatus);
+                            seenKeys.add(dedupKey);
+                            SensorData packetData = new SensorData(primaryVal, getDefaultUnit(directSensor.getSensorType()), batteryLevel, evaluatedStatus, recordedAt, directSensor);
+                            applyPacketMetrics(packetData, validTemp, validHum, validSoil, validLight, validPh);
+                            toSave.add(packetData);
+                        }
+                    }
+                }
             }
         }
 
-        if (!toSave.isEmpty()) {
-            sensorDataRepository.saveAll(toSave);
+        List<SensorData> savedList = toSave.isEmpty()
+                ? Collections.emptyList()
+                : sensorDataRepository.saveAll(toSave);
+
+        if (telemetryRealtimeService != null && !savedList.isEmpty()) {
+            Map<Long, SensorData> latestPerSensor = new LinkedHashMap<>();
+            for (SensorData sd : savedList) {
+                if (sd.getSensor() == null || sd.getSensor().getId() == null) continue;
+                SensorData prev = latestPerSensor.get(sd.getSensor().getId());
+                if (prev == null || (sd.getRecordedAt() != null && prev.getRecordedAt() != null
+                        && !sd.getRecordedAt().isBefore(prev.getRecordedAt()))) {
+                    latestPerSensor.put(sd.getSensor().getId(), sd);
+                }
+            }
+            for (SensorData latestSd : latestPerSensor.values()) {
+                try {
+                    telemetryRealtimeService.broadcastTelemetry(toResponse(latestSd));
+                } catch (Exception ex) {
+                    log.debug("Không thể broadcast bản ghi Bulk Sync qua WebSocket/SSE: {}", ex.getMessage());
+                }
+            }
+        }
+
+        if (syncLogRepository != null) {
+            Long detectedZoneId = records.stream()
+                    .map(IoTSimulatorPayload::getZoneId)
+                    .filter(Objects::nonNull)
+                    .findFirst()
+                    .orElse(null);
+            recordSyncSessionMetrics(payload.getSyncSessionId(), payload.getUavId(),
+                    detectedZoneId, totalReceived, toSave.size(), totalDuplicatesSkipped);
         }
 
         log.info("Bulk Sync [{}]: Nhận {} records, Lưu {} chỉ số, Bỏ qua {} trùng lặp",
@@ -248,46 +355,183 @@ public class SensorDataServiceImpl implements SensorDataService {
         );
     }
 
-    private Sensor findOrCreateSensor(String sensorCode, SensorType sensorType, Zone zone) {
-        Sensor sensor = sensorRepository.findBySensorCode(sensorCode).orElse(null);
-        if (sensor == null && zone != null) {
-            List<Sensor> existingInZone = sensorRepository.findByZoneId(zone.getId());
-            sensor = existingInZone.stream()
+    private void recordSyncSessionMetrics(String sessionId, String uavId, Long zoneId,
+                                          int totalReceived, int totalSaved, int totalDuplicatesSkipped) {
+        try {
+            SyncLog syncLog = (sessionId != null && !sessionId.isBlank())
+                    ? syncLogRepository.findFirstBySessionIdOrderBySyncTimeDesc(sessionId).orElse(null)
+                    : null;
+            if (syncLog == null) {
+                syncLog = new SyncLog();
+                syncLog.setUavCode(uavId != null && !uavId.isBlank() ? uavId.trim().toUpperCase() : "UAV-UNKNOWN");
+                syncLog.setSessionId(sessionId);
+                syncLog.setSyncTime(LocalDateTime.now());
+            }
+            int effectiveTotal = syncLog.getTotalRecords() != null
+                    ? Math.max(syncLog.getTotalRecords(), totalReceived)
+                    : totalReceived;
+            int effectiveSaved = syncLog.getSyncedRecords() != null
+                    ? Math.max(syncLog.getSyncedRecords(), totalSaved)
+                    : totalSaved;
+            syncLog.setZoneId(zoneId != null ? zoneId : syncLog.getZoneId());
+            syncLog.setTotalRecords(effectiveTotal);
+            syncLog.setSyncedRecords(effectiveSaved);
+            syncLog.setDuplicatesSkipped(totalDuplicatesSkipped);
+            syncLog.setStatus("COMPLETED");
+            syncLog.setMessage(String.format("Đồng bộ hoàn tất: nhận %d khung dữ liệu, lưu %d chỉ số, bỏ qua %d trùng lặp.",
+                    effectiveTotal, effectiveSaved, totalDuplicatesSkipped));
+            syncLogRepository.save(syncLog);
+        } catch (Exception ex) {
+            log.warn("Không thể cập nhật nhật ký đồng bộ SyncLog [{}]: {}", sessionId, ex.getMessage());
+        }
+    }
+
+    /**
+     * Chỉ chấp nhận cảm biến đã đăng ký trong hệ thống (F18 - Sensor Authentication & Registration).
+     * Tuyệt đối không tự ý khởi tạo cảm biến lạ chưa qua đăng ký của Operator/Admin.
+     */
+    private Sensor findRegisteredSensor(String sensorCode, SensorType sensorType, Zone zone) {
+        Optional<Sensor> exact = sensorRepository.findBySensorCode(sensorCode);
+        if (exact.isPresent()) {
+            return exact.get();
+        }
+        // Chỉ chấp nhận cảm biến thuộc đúng trạm gửi tin (cùng tiền tố mã trạm, ví dụ DEV-Z1-001-*),
+        // không gán chéo chỉ số sang trạm khác trong cùng Zone
+        int lastDash = sensorCode != null ? sensorCode.lastIndexOf('-') : -1;
+        if (zone != null && zone.getId() != null && lastDash > 0) {
+            String stationPrefix = sensorCode.substring(0, lastDash + 1);
+            return sensorRepository.findByZoneId(zone.getId()).stream()
                     .filter(s -> s.getSensorType() == sensorType)
+                    .filter(s -> s.getSensorCode() != null && s.getSensorCode().startsWith(stationPrefix))
                     .findFirst()
                     .orElse(null);
-
-            if (sensor == null) {
-                sensor = new Sensor(sensorCode, sensorCode, sensorType, zone, 11.9404, 108.4583);
-                sensor = sensorRepository.save(sensor);
-            }
         }
-        return sensor;
+        log.warn("[F18-AUTH] Từ chối thu nạp dữ liệu từ mã cảm biến chưa đăng ký: {}", sensorCode);
+        return null;
     }
 
     private Optional<SensorDataResponse> ingestSingleMetric(String sensorCode,
                                                            SensorType sensorType,
                                                            Double value,
                                                            String unit,
-                                                           String status,
+                                                           Double batteryLevel,
+                                                           String fallbackStatus,
                                                            LocalDateTime recordedAt,
-                                                           Zone zone) {
+                                                           Zone zone,
+                                                           Double packetTemp,
+                                                           Double packetHum,
+                                                           Double packetSoil,
+                                                           Double packetLight,
+                                                           Double packetPh) {
         if (value == null) return Optional.empty();
 
-        Sensor sensor = findOrCreateSensor(sensorCode, sensorType, zone);
-        if (sensor == null) return Optional.empty();
+        Sensor sensor = findRegisteredSensor(sensorCode, sensorType, zone);
+        if (sensor == null || sensor.getStatus() == SensorStatus.MAINTENANCE) return Optional.empty();
 
         SensorDataValidator.ValidationResult validation = sensorDataValidator.validateReading(
-                sensorType, value, null, recordedAt);
+                sensorType, value, batteryLevel, recordedAt);
         if (!validation.isValid()) return Optional.empty();
 
         if (sensorDataRepository.existsBySensorIdAndRecordedAt(sensor.getId(), recordedAt)) {
             return Optional.empty();
         }
 
-        SensorData data = new SensorData(value, unit, 100.0, status, recordedAt, sensor);
+        markSensorActiveIfInactive(sensor);
+        String evaluatedStatus = evaluateFullPacketStatus(sensor, packetTemp, packetHum, packetSoil, packetLight, packetPh, batteryLevel, fallbackStatus);
+
+        SensorData data = new SensorData(value, unit, batteryLevel, evaluatedStatus, recordedAt, sensor);
+        applyPacketMetrics(data, packetTemp, packetHum, packetSoil, packetLight, packetPh);
         SensorData saved = sensorDataRepository.save(data);
         return Optional.of(toResponse(saved));
+    }
+
+    private Double validateMetricOrNull(SensorType type, Double value, Double batteryLevel, LocalDateTime recordedAt) {
+        if (value == null) return null;
+        return sensorDataValidator.validateReading(type, value, batteryLevel, recordedAt).isValid() ? value : null;
+    }
+
+    private void applyPacketMetrics(SensorData data, Double temp, Double hum, Double soil, Double light, Double ph) {
+        data.setTemperature(temp);
+        data.setHumidity(hum);
+        data.setSoilMoisture(soil);
+        data.setLight(light);
+        data.setPh(ph);
+    }
+
+    private void applySingleMetricColumn(SensorData data, SensorType type, Double value) {
+        if (type == null || value == null) return;
+        switch (type) {
+            case TEMPERATURE -> data.setTemperature(value);
+            case HUMIDITY -> data.setHumidity(value);
+            case SOIL_MOISTURE -> data.setSoilMoisture(value);
+            case LIGHT -> data.setLight(value);
+            case PH -> data.setPh(value);
+        }
+    }
+
+    private Double resolvePrimaryValueByType(SensorType type, Double temp, Double hum, Double soil, Double light, Double ph) {
+        if (type == null) return temp;
+        return switch (type) {
+            case TEMPERATURE -> temp;
+            case HUMIDITY -> hum;
+            case SOIL_MOISTURE -> soil;
+            case LIGHT -> light;
+            case PH -> ph;
+        };
+    }
+
+    private String evaluateFullPacketStatus(Sensor sensor,
+                                            Double temp,
+                                            Double hum,
+                                            Double soil,
+                                            Double light,
+                                            Double ph,
+                                            Double batteryLevel,
+                                            String fallbackStatus) {
+        if (thresholdEvaluationService != null) {
+            String highest = "NORMAL";
+            Object[][] checks = {
+                    { SensorType.TEMPERATURE, temp, "°C" },
+                    { SensorType.HUMIDITY, hum, "%" },
+                    { SensorType.SOIL_MOISTURE, soil, "%" },
+                    { SensorType.LIGHT, light, "lux" },
+                    { SensorType.PH, ph, "pH" }
+            };
+            for (Object[] c : checks) {
+                SensorType mType = (SensorType) c[0];
+                Double mVal = (Double) c[1];
+                String mUnit = (String) c[2];
+                if (mVal == null) continue;
+                String res = thresholdEvaluationService.evaluateMetric(sensor, mType, mVal, mUnit, batteryLevel);
+                if ("CRITICAL".equals(res)) {
+                    return "CRITICAL";
+                }
+                if ("WARNING".equals(res)) {
+                    highest = "WARNING";
+                }
+            }
+            if (!"NORMAL".equals(highest)) {
+                return highest;
+            }
+        }
+        return (fallbackStatus != null && !fallbackStatus.trim().isEmpty()) ? fallbackStatus : "NORMAL";
+    }
+
+    private void markSensorActiveIfInactive(Sensor sensor) {
+        if (sensor != null && sensor.getStatus() == SensorStatus.INACTIVE) {
+            sensor.setStatus(SensorStatus.ACTIVE);
+            sensorRepository.save(sensor);
+        }
+    }
+
+    private String evaluateThresholdStatus(Sensor sensor, Double value, String unit, Double batteryLevel, String fallbackStatus) {
+        if (thresholdEvaluationService != null) {
+            String evaluated = thresholdEvaluationService.evaluateReading(sensor, value, unit, batteryLevel);
+            if (!"NORMAL".equals(evaluated)) {
+                return evaluated;
+            }
+        }
+        return (fallbackStatus != null && !fallbackStatus.trim().isEmpty()) ? fallbackStatus : "NORMAL";
     }
 
     @Override
@@ -460,6 +704,11 @@ public class SensorDataServiceImpl implements SensorDataService {
         Double batteryLevel = null;
         String dataStatus = "NO_DATA";
         LocalDateTime lastUpdated = null;
+        Double temperature = null;
+        Double humidity = null;
+        Double soilMoisture = null;
+        Double light = null;
+        Double ph = null;
 
         if (latestDataOpt.isPresent()) {
             SensorData latest = latestDataOpt.get();
@@ -468,13 +717,33 @@ public class SensorDataServiceImpl implements SensorDataService {
             batteryLevel = latest.getBatteryLevel();
             dataStatus = latest.getStatus();
             lastUpdated = latest.getRecordedAt();
+            temperature = latest.getTemperature();
+            humidity = latest.getHumidity();
+            soilMoisture = latest.getSoilMoisture();
+            light = latest.getLight();
+            ph = latest.getPh();
+            if (latestValue != null && sensor.getSensorType() != null) {
+                switch (sensor.getSensorType()) {
+                    case TEMPERATURE -> { if (temperature == null) temperature = latestValue; }
+                    case HUMIDITY -> { if (humidity == null) humidity = latestValue; }
+                    case SOIL_MOISTURE -> { if (soilMoisture == null) soilMoisture = latestValue; }
+                    case LIGHT -> { if (light == null) light = latestValue; }
+                    case PH -> { if (ph == null) ph = latestValue; }
+                }
+            }
         }
 
-        return new LatestSensorTelemetryResponse(
+        LatestSensorTelemetryResponse resp = new LatestSensorTelemetryResponse(
                 sensor.getId(), sensor.getSensorCode(), sensor.getName(), sensor.getSensorType(), sensor.getStatus(),
                 zoneId, zoneName, farmId, farmName, sensor.getLatitude(), sensor.getLongitude(),
                 latestValue, unit, batteryLevel, dataStatus, lastUpdated
         );
+        resp.setTemperature(temperature);
+        resp.setHumidity(humidity);
+        resp.setSoilMoisture(soilMoisture);
+        resp.setLight(light);
+        resp.setPh(ph);
+        return resp;
     }
 
     private SensorDataResponse toResponse(SensorData data) {
@@ -485,10 +754,30 @@ public class SensorDataServiceImpl implements SensorDataService {
         Long zoneId = (sensor != null && sensor.getZone() != null) ? sensor.getZone().getId() : null;
         String zoneName = (sensor != null && sensor.getZone() != null) ? sensor.getZone().getName() : null;
 
-        return new SensorDataResponse(
+        SensorDataResponse resp = new SensorDataResponse(
                 data.getId(), sensorId, sensorCode, sensorType, zoneId, zoneName,
                 data.getValue(), data.getUnit(), data.getBatteryLevel(), data.getStatus(), data.getRecordedAt()
         );
+        Double temperature = data.getTemperature();
+        Double humidity = data.getHumidity();
+        Double soilMoisture = data.getSoilMoisture();
+        Double light = data.getLight();
+        Double ph = data.getPh();
+        if (data.getValue() != null && sensorType != null) {
+            switch (sensorType) {
+                case TEMPERATURE -> { if (temperature == null) temperature = data.getValue(); }
+                case HUMIDITY -> { if (humidity == null) humidity = data.getValue(); }
+                case SOIL_MOISTURE -> { if (soilMoisture == null) soilMoisture = data.getValue(); }
+                case LIGHT -> { if (light == null) light = data.getValue(); }
+                case PH -> { if (ph == null) ph = data.getValue(); }
+            }
+        }
+        resp.setTemperature(temperature);
+        resp.setHumidity(humidity);
+        resp.setSoilMoisture(soilMoisture);
+        resp.setLight(light);
+        resp.setPh(ph);
+        return resp;
     }
 
     private String getDefaultUnit(SensorType type) {
@@ -498,7 +787,7 @@ public class SensorDataServiceImpl implements SensorDataService {
             case HUMIDITY:
             case SOIL_MOISTURE: return "%";
             case LIGHT: return "lux";
-            case CO2: return "ppm";
+            case PH: return "pH";
             default: return "";
         }
     }

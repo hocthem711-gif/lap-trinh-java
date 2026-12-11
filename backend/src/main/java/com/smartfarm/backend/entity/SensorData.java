@@ -29,6 +29,21 @@ public class SensorData {
     @Column(name = "recorded_at", nullable = false)
     private LocalDateTime recordedAt;
 
+    @Column(name = "temperature")
+    private Double temperature;
+
+    @Column(name = "humidity")
+    private Double humidity;
+
+    @Column(name = "soil_moisture")
+    private Double soilMoisture;
+
+    @Column(name = "light")
+    private Double light;
+
+    @Column(name = "ph")
+    private Double ph;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "sensor_id", nullable = false)
     private Sensor sensor;
@@ -72,4 +87,19 @@ public class SensorData {
 
     public Sensor getSensor() { return sensor; }
     public void setSensor(Sensor sensor) { this.sensor = sensor; }
+
+    public Double getTemperature() { return temperature; }
+    public void setTemperature(Double temperature) { this.temperature = temperature; }
+
+    public Double getHumidity() { return humidity; }
+    public void setHumidity(Double humidity) { this.humidity = humidity; }
+
+    public Double getSoilMoisture() { return soilMoisture; }
+    public void setSoilMoisture(Double soilMoisture) { this.soilMoisture = soilMoisture; }
+
+    public Double getLight() { return light; }
+    public void setLight(Double light) { this.light = light; }
+
+    public Double getPh() { return ph; }
+    public void setPh(Double ph) { this.ph = ph; }
 }

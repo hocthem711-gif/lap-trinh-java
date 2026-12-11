@@ -68,9 +68,9 @@ public class SensorDataValidator {
                     return ValidationResult.fail(String.format("Cường độ ánh sáng %.1f lux bất thường (phải từ 0 đến 150,000 lux)", value));
                 }
                 break;
-            case CO2:
-                if (value < 0.0 || value > 5000.0) {
-                    return ValidationResult.fail(String.format("Nồng độ CO2 %.1f ppm bất thường (phải từ 0 đến 5,000 ppm)", value));
+            case PH:
+                if (value < 0.0 || value > 14.0) {
+                    return ValidationResult.fail(String.format("Độ pH %.2f không hợp lệ (phải từ 0.0 đến 14.0)", value));
                 }
                 break;
             default:
@@ -91,8 +91,8 @@ public class SensorDataValidator {
             if (recordedAt.isAfter(now.plusMinutes(5))) {
                 return ValidationResult.fail("Thời gian đo ở tương lai bất thường");
             }
-            if (recordedAt.isBefore(now.minusDays(30))) {
-                return ValidationResult.fail("Thời gian đo quá cũ (vượt quá 30 ngày)");
+            if (recordedAt.isBefore(now.minusDays(365))) {
+                return ValidationResult.fail("Thời gian đo quá cũ (vượt quá 365 ngày)");
             }
         }
 

@@ -94,17 +94,26 @@ public class AuthServiceImpl implements AuthService {
         );
 
         Set<Role> roles = new HashSet<>();
-        RoleName targetRole = RoleName.ROLE_FARMER;
-        if (request.getRole() != null) {
+        RoleName targetRole = RoleName.ROLE_OPERATOR;
+        if (request.getRole() != null && !request.getRole().isBlank()) {
+            String rawRole = request.getRole().trim().toUpperCase();
+            if (!rawRole.startsWith("ROLE_")) {
+                rawRole = "ROLE_" + rawRole;
+            }
             try {
-                targetRole = RoleName.valueOf(request.getRole().toUpperCase());
+                RoleName parsed = RoleName.valueOf(rawRole);
+                // Chặn leo thang đặc quyền: cổng đăng ký công khai không cho phép tự cấp ROLE_ADMIN
+                if (parsed != RoleName.ROLE_ADMIN) {
+                    targetRole = parsed;
+                }
             } catch (IllegalArgumentException ignored) {
-                targetRole = RoleName.ROLE_FARMER;
+                targetRole = RoleName.ROLE_OPERATOR;
             }
         }
 
-        Role role = roleRepository.findByName(targetRole)
-                .orElseGet(() -> roleRepository.save(new Role(RoleName.ROLE_FARMER)));
+        final RoleName resolvedRole = targetRole;
+        Role role = roleRepository.findByName(resolvedRole)
+                .orElseGet(() -> roleRepository.save(new Role(resolvedRole)));
         roles.add(role);
         user.setRoles(roles);
 

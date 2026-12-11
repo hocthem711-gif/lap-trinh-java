@@ -8,11 +8,14 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class UavTelemetryPayload {
+    private Long missionId;
     private String uavId;
     private String missionName;
     private String currentSegment;
     private Integer waypointIndex;
     private Integer totalWaypoints;
+    private Integer completedWaypoints;
+    private Double progressPercent;
     private Double latitude;
     private Double longitude;
     private Double altitude;

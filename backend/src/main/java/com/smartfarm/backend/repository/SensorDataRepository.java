@@ -52,4 +52,6 @@ public interface SensorDataRepository extends JpaRepository<SensorData, Long> {
     Page<SensorData> findBySensorZoneIdAndRecordedAtBetween(Long zoneId, LocalDateTime start, LocalDateTime end, Pageable pageable);
 
     Page<SensorData> findByRecordedAtBetween(LocalDateTime start, LocalDateTime end, Pageable pageable);
+
+    void deleteBySensorId(Long sensorId);
 }

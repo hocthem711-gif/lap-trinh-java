@@ -1,15 +1,95 @@
 services:
+  mysql:
+    image: mysql:8.0
+    container_name: smart-farm-mysql
+    environment:
+      MYSQL_DATABASE: smartfarm
+      MYSQL_USER: smartfarm_app
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-SmartFarmDbPass2026}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-SmartFarmRootPass2026}
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 25s
+    restart: unless-stopped
+
+  db-backup:
+    image: mysql:8.0
+    container_name: smart-farm-db-backup
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      MYSQL_PWD: ${MYSQL_PASSWORD:-SmartFarmDbPass2026}
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - mysql_backups:/backups
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /backups
+        while true; do
+          TS=$$(date +%Y%m%d_%H%M%S)
+          mysqldump -h mysql -u smartfarm_app --no-tablespaces smartfarm | gzip > "/backups/smartfarm_$${TS}.sql.gz"
+          find /backups -name "smartfarm_*.sql.gz" -mtime +7 -delete
+          sleep 86400
+        done
+    restart: unless-stopped
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: smart-farm-mqtt
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: smart-farm-mailpit
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+    restart: unless-stopped
+
   backend:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: smart-farm-backend
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+      mailpit:
+        condition: service_started
     ports:
       - "8080:8080"
     environment:
-      - SPRING_PROFILES_ACTIVE=default
-      - APP_MAIL_ENABLED=false
-      - APP_MAIL_ALERT_RECIPIENT=hieuclet249@gmail.com
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/smartfarm?useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=UTF-8&serverTimezone=Asia/Ho_Chi_Minh
+      SPRING_DATASOURCE_DRIVER: com.mysql.cj.jdbc.Driver
+      SPRING_DATASOURCE_USERNAME: smartfarm_app
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:-SmartFarmDbPass2026}
+      SPRING_JPA_DATABASE_PLATFORM: org.hibernate.dialect.MySQLDialect
+      MQTT_BROKER_URL: tcp://mosquitto:1883
+      APP_DEVICE_API_KEY: ${APP_DEVICE_API_KEY:-SF-IOT-GATEWAY-KEY-2026}
+      APP_MAIL_ENABLED: ${APP_MAIL_ENABLED:-true}
+      APP_MAIL_ALERT_RECIPIENT: ${APP_MAIL_ALERT_RECIPIENT:-admin@smartfarm.com}
+      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-mailpit}
+      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-1025}
+      SPRING_MAIL_SMTP_AUTH: ${SPRING_MAIL_SMTP_AUTH:-false}
+      SPRING_MAIL_STARTTLS_ENABLE: ${SPRING_MAIL_STARTTLS_ENABLE:-false}
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/api/v1/health"]
       interval: 30s
@@ -17,3 +97,8 @@ services:
       retries: 3
       start_period: 40s
     restart: unless-stopped
+
+volumes:
+  mysql_data:
+  mysql_backups:
+  mosquitto_data:

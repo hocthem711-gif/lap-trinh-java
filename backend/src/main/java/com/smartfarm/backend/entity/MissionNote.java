@@ -45,7 +45,7 @@ public class MissionNote {
     @Column(length = 255)
     private String title;
 
-    @Column(columnDefinition = "TEXT")
+    @Column(length = 4000)
     private String content;
 
     private String author;

@@ -16,6 +16,11 @@ public class SensorDataResponse {
     private Double batteryLevel;
     private String status;
     private LocalDateTime recordedAt;
+    private Double temperature;
+    private Double humidity;
+    private Double soilMoisture;
+    private Double light;
+    private Double ph;
 
     public SensorDataResponse() {}
 
@@ -67,4 +72,19 @@ public class SensorDataResponse {
 
     public LocalDateTime getRecordedAt() { return recordedAt; }
     public void setRecordedAt(LocalDateTime recordedAt) { this.recordedAt = recordedAt; }
+
+    public Double getTemperature() { return temperature; }
+    public void setTemperature(Double temperature) { this.temperature = temperature; }
+
+    public Double getHumidity() { return humidity; }
+    public void setHumidity(Double humidity) { this.humidity = humidity; }
+
+    public Double getSoilMoisture() { return soilMoisture; }
+    public void setSoilMoisture(Double soilMoisture) { this.soilMoisture = soilMoisture; }
+
+    public Double getLight() { return light; }
+    public void setLight(Double light) { this.light = light; }
+
+    public Double getPh() { return ph; }
+    public void setPh(Double ph) { this.ph = ph; }
 }
