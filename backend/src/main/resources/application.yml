@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
   servlet:
     context-path: /api/v1
 
@@ -7,19 +7,19 @@ spring:
   application:
     name: smart-farm-backend
   datasource:
-    url: jdbc:h2:mem:smartfarmdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;NON_KEYWORDS=VALUE
-    driverClassName: org.h2.Driver
-    username: sa
-    password: 
+    url: ${SPRING_DATASOURCE_URL:jdbc:h2:file:./data/smartfarmdb;DB_CLOSE_ON_EXIT=FALSE;AUTO_RECONNECT=TRUE;NON_KEYWORDS=VALUE}
+    driverClassName: ${SPRING_DATASOURCE_DRIVER:org.h2.Driver}
+    username: ${SPRING_DATASOURCE_USERNAME:sa}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
   h2:
     console:
-      enabled: true
+      enabled: ${H2_CONSOLE_ENABLED:false}
       path: /h2-console
   jpa:
-    database-platform: org.hibernate.dialect.H2Dialect
+    database-platform: ${SPRING_JPA_DATABASE_PLATFORM:org.hibernate.dialect.H2Dialect}
     hibernate:
       ddl-auto: update
-    show-sql: true
+    show-sql: false
     properties:
       hibernate:
         format_sql: true
@@ -33,20 +33,31 @@ spring:
     properties:
       mail:
         smtp:
-          auth: true
+          auth: ${SPRING_MAIL_SMTP_AUTH:true}
           starttls:
-            enable: true
+            enable: ${SPRING_MAIL_STARTTLS_ENABLE:true}
 
-# App Configuration
+mqtt:
+  broker:
+    url: ${MQTT_BROKER_URL:tcp://localhost:1883}
+  client:
+    id: ${MQTT_CLIENT_ID:SmartFarmGatewayBackend}
+
 app:
   jwt:
-    secret: 404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970 # 256-bit key
-    expiration-milliseconds: 86400000 # 24 hours
+    secret: ${APP_JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+    expiration-milliseconds: ${APP_JWT_EXPIRATION_MS:86400000}
+  device:
+    api-key: ${APP_DEVICE_API_KEY:SF-IOT-GATEWAY-KEY-2026}
+  alert:
+    cooldown-seconds: ${APP_ALERT_COOLDOWN_SECONDS:180}
+  monitor:
+    check-interval-ms: ${APP_MONITOR_CHECK_INTERVAL_MS:60000}
+    initial-delay-ms: ${APP_MONITOR_INITIAL_DELAY_MS:45000}
   mail:
-    enabled: ${APP_MAIL_ENABLED:false} # Toggle gửi mail thật
+    enabled: ${APP_MAIL_ENABLED:false}
     alert-recipient: ${APP_MAIL_ALERT_RECIPIENT:hieuclet249@gmail.com}
 
-# Documentation Configuration (Swagger UI)
 springdoc:
   api-docs:
     path: /v3/api-docs
@@ -57,4 +68,4 @@ springdoc:
 logging:
   level:
     org.springframework.security: INFO
-    com.smartfarm.backend: DEBUG
+    com.smartfarm.backend: INFO

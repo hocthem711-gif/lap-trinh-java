@@ -101,6 +101,10 @@ tmp/
 *.db-shm
 *.sqlite
 *.sqlite3
+*.mv.db
+*.trace.db
+backend/data/
+backups/
 
 
 # ===== Local Startup Scripts =====
