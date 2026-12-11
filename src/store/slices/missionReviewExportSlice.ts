@@ -23,10 +23,12 @@ import {
 } from '../../types/missionReviewExport';
 import {
   buildExportPreviewDataset,
+  fetchFlightWindowSensorPacketRows,
   loadStoredExportHistory,
   missionReviewExportApi,
 } from '../../services/missionReviewExportService';
 import type { RootState } from '../index';
+import type { UavFlightSession } from '../../types/flightMonitor';
 
 export type Sprint8WorkspaceTab =
   | 'SPLIT_VIEW'
@@ -123,9 +125,9 @@ const TIME_RANGE_HOURS: Record<Exclude<ExportTimeRange, 'ALL'>, number> = {
 };
 
 const ZONE_PREFIX_PATTERNS: Record<string, string[]> = {
-  'ZONE-A': ['khu a', 'khu vực a'],
-  'ZONE-B': ['khu b', 'khu vực b'],
-  'ZONE-C': ['khu c', 'khu vực c'],
+  'ZONE-A': ['khu a', 'khu vực a', 'khu vực 1', 'đà lạt'],
+  'ZONE-B': ['khu b', 'khu vực b', 'khu vực 2', 'đồng nai'],
+  'ZONE-C': ['khu c', 'khu vực c', 'khu vực 3', 'sơn la'],
 };
 
 /**
@@ -266,16 +268,43 @@ export const triggerDatasetFileExport = createAsyncThunk(
       return true;
     });
 
-    const singleFlightSensorRows =
+    let singleFlightSensorRows: NormalizedExportRow[] = [];
+    if (
       effectiveConfig.missionIdFilter &&
       effectiveConfig.missionIdFilter !== 'ALL' &&
       filteredReviews.length > 0
-        ? freshPreviewRows.filter(
-            (r) =>
-              r.datasetType === 'SENSOR_TELEMETRY' &&
-              String(r.rawValues?.zoneTag ?? '') === filteredReviews[0].zoneId
-          )
-        : [];
+    ) {
+      const targetRev = filteredReviews[0];
+      const matchedSession = state.flightMonitor.sessions.find(
+        (s) =>
+          s.uavId.toUpperCase() === targetRev.uavId.toUpperCase() ||
+          s.missionCode === targetRev.missionCode,
+      );
+      const targetZoneNum =
+        matchedSession?.zoneId ??
+        (targetRev.zoneId === 'ZONE-B' ? 2 : targetRev.zoneId === 'ZONE-C' ? 3 : 1);
+      const livePackets =
+        state.flightMonitor.receivedPacketsByUav[targetRev.uavId] ?? [];
+      singleFlightSensorRows = await fetchFlightWindowSensorPacketRows(
+        targetZoneNum,
+        matchedSession?.startedAt ?? targetRev.startedAt,
+        livePackets,
+      );
+      if (singleFlightSensorRows.length === 0) {
+        singleFlightSensorRows = freshPreviewRows.filter((r) => {
+          if (r.datasetType !== 'SENSOR_TELEMETRY') return false;
+          const targetZoneTag = targetRev.zoneId;
+          if (String(r.rawValues?.zoneTag ?? '') === targetZoneTag) return true;
+          const revZoneName = targetRev.zoneName.toLowerCase();
+          const rowZoneName = r.zoneName.toLowerCase();
+          return (
+            (revZoneName.includes('đà lạt') && rowZoneName.includes('đà lạt')) ||
+            (revZoneName.includes('đồng nai') && rowZoneName.includes('đồng nai')) ||
+            (revZoneName.includes('sơn la') && rowZoneName.includes('sơn la'))
+          );
+        });
+      }
+    }
 
     const result = await missionReviewExportApi.executeFileExport(
       effectiveConfig,
@@ -283,7 +312,38 @@ export const triggerDatasetFileExport = createAsyncThunk(
       filteredReviews,
       singleFlightSensorRows
     );
-    return result;
+    return {
+      ...result,
+      freshReviews,
+      freshPreviewRows,
+    };
+  }
+);
+
+export const exportCompletedFlightFast = createAsyncThunk(
+  'missionReviewExport/exportCompletedFlightFast',
+  async (session: UavFlightSession, { getState }) => {
+    const state = getState() as RootState;
+    const defaultMissionCols = EXPORT_DATASET_CATALOG.MISSION_FLIGHT_NOTES.defaultColumns
+      .filter((c) => c.enabledByDefault)
+      .map((c) => c.key);
+    const livePackets =
+      state.flightMonitor.receivedPacketsByUav[session.uavId] ?? [];
+    const freshZoneSensors = await fetchFlightWindowSensorPacketRows(
+      session.zoneId,
+      session.startedAt,
+      livePackets,
+    );
+
+    return missionReviewExportApi.exportCompletedFlightInstant(
+      session,
+      state.flightMonitor.notes,
+      state.sensorRealtime.sensors,
+      state.missionReviewExport.missionReviews,
+      state.missionReviewExport.allPreviewRows,
+      defaultMissionCols,
+      freshZoneSensors
+    );
   }
 );
 
@@ -420,6 +480,8 @@ const missionReviewExportSlice = createSlice({
       })
       .addCase(triggerDatasetFileExport.fulfilled, (state, action) => {
         state.exporting = false;
+        state.missionReviews = action.payload.freshReviews;
+        state.allPreviewRows = action.payload.freshPreviewRows;
         state.exportHistory = action.payload.updatedHistory;
         const item = action.payload.historyItem;
         state.statusBanner = {
@@ -433,6 +495,14 @@ const missionReviewExportSlice = createSlice({
           type: 'warning',
           text:
             action.error.message || 'Không thể xuất tệp báo cáo, vui lòng thử lại.',
+        };
+      })
+      .addCase(exportCompletedFlightFast.fulfilled, (state, action) => {
+        state.exportHistory = action.payload.updatedHistory;
+        const item = action.payload.historyItem;
+        state.statusBanner = {
+          type: 'success',
+          text: `Đã xuất và tải xuống tệp "${item.fileName}" (${item.rowCount} dòng · ${item.sheetCount} Sheet · ${item.fileSizeKb} KB).`,
         };
       })
       .addCase(resetMissionReviewDemoData.fulfilled, (state, action) => {

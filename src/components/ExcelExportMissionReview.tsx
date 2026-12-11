@@ -176,13 +176,13 @@ const SIMPLE_DATASETS: {
 }[] = [
   {
     id: 'FULL_WORKBOOK',
-    title: 'Tổng hợp Tất cả (5 Sheet)',
-    desc: 'Gồm đủ Cảm biến, Cảnh báo, Đồng bộ UAV & Chuyến bay trong 1 file',
+    title: 'Tổng hợp Tất cả (4 Sheet)',
+    desc: 'Ưu tiên Sheet 1 gồm 4 gói tin cảm biến/khu vực (5 chỉ số), kèm Chuyến bay, Cảnh báo & Đồng bộ UAV',
   },
   {
     id: 'SENSOR_TELEMETRY',
-    title: 'Dữ liệu Cảm biến',
-    desc: 'Nhiệt độ, độ ẩm không khí, độ ẩm đất và ánh sáng các khu',
+    title: 'Gói tin Cảm biến (5 chỉ số)',
+    desc: 'Gói tin 5 chỉ số mới nhất: Nhiệt độ, Độ ẩm KK, Độ ẩm đất, Ánh sáng và Độ pH',
   },
   {
     id: 'ALERT_REPORT',
@@ -309,17 +309,19 @@ const ExcelExportMissionReview: React.FC = () => {
         </div>
       )}
 
-      {/* BANNER THÔNG BÁO CHUYẾN BAY ĐÃ HOÀN THÀNH SẴN SÀNG TẢI DỮ LIỆU */}
-      {activeMission && activeMission.operationalState === 'COMPLETED' && (
+      {/* BANNER THÔNG BÁO KHI MÁY BAY CHUYỂN SANG BAY VỀ (RETURNING) HOẶC HOÀN THÀNH SẴN SÀNG TẢI EXCEL */}
+      {activeMission &&
+        (activeMission.operationalState === 'RETURNING' ||
+          activeMission.operationalState === 'COMPLETED') && (
         <div className="mr-completed-alert-banner">
           <div>
             <strong>
-              ✓ Chuyến bay của {activeMission.uavId} (&ldquo;{activeMission.missionTitle}&rdquo;) đã
-              bay xong {activeMission.completedWaypoints}/{activeMission.totalWaypoints} điểm!
+              {activeMission.operationalState === 'RETURNING'
+                ? `✈ ${activeMission.uavId} đang chuyển sang bay về trạm — Đã tổng hợp xong dữ liệu ${activeMission.completedWaypoints}/${activeMission.totalWaypoints} điểm bay!`
+                : `✓ Chuyến bay của ${activeMission.uavId} (“${activeMission.missionTitle}”) đã bay xong ${activeMission.completedWaypoints}/${activeMission.totalWaypoints} điểm!`}
             </strong>
             <p>
-              Pin cuối chuyến: {activeMission.endBatteryPercent}% • Toàn bộ tọa độ các điểm đã đi
-              qua và ghi chú đã sẵn sàng để tải về máy.
+              Pin hiện tại: {activeMission.endBatteryPercent}% • Toàn bộ gói tin cảm biến (ghi nhận đầy đủ năm-tháng-ngày giờ:phút:giây) và lộ trình Waypoints đã sẵn sàng tải về máy.
             </p>
           </div>
 
@@ -339,7 +341,7 @@ const ExcelExportMissionReview: React.FC = () => {
             }
           >
             <Download size={16} />
-            <span>Tải ngay Bảng Dữ liệu của {activeMission.uavId} (.xls)</span>
+            <span>Tải ngay Excel Tổng hợp của {activeMission.uavId} (.xls)</span>
           </button>
         </div>
       )}

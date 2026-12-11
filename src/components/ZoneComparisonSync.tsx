@@ -1,15 +1,15 @@
 /**
- * ZoneComparisonSync — Giao diện So sánh 2 Zone (F07) & Lịch sử Đồng bộ UAV
+ * ZoneComparisonSync — Giao diện So sánh Dữ liệu giữa các Zone (F07) & Lịch sử Đồng bộ UAV
  * Task: LTJ-24 - Sprint 5
  * Author: Quatrungvoon (Nguyễn Trường An)
  *
- * Gồm 2 phân hệ chính:
- * 1. Biểu đồ So sánh 2 Khu vực (Zone A vs Zone B):
- *    - Hỗ trợ 5 chỉ số môi trường (Nhiệt độ, Độ ẩm KK, Độ ẩm đất, Ánh sáng, CO₂)
- *    - Hỗ trợ 3 khung thời gian (24 giờ, 7 ngày, 30 ngày)
- *    - Chuyển đổi linh hoạt Biểu đồ Đường (Line) & Biểu đồ Cột (Bar)
- *    - Thẻ thống kê đối chiếu (Avg / Min / Max / Delta chênh lệch)
- * 2. Bảng Lịch sử Đồng bộ Dữ liệu Offline UAV (SQLite Local → MQTT Bulk):
+ * Gồm 2 phân hệ theo Tab:
+ * 1. So sánh Chỉ số Môi trường giữa các Zone (F07):
+ *    - Đối chiếu 5 chỉ số (Nhiệt độ, Độ ẩm KK, Độ ẩm đất, Ánh sáng, Độ pH)
+ *    - Hỗ trợ so sánh 2 hoặc 3 Zone cùng lúc, 4 khung thời gian (1H, 24H, 7D, 30D)
+ *    - Chuyển đổi Biểu đồ Đường (Line) & Biểu đồ Cột (Bar), phát hiện chênh lệch bất thường
+ *    - Bảng đối chiếu nhanh đa chỉ số giữa các Zone
+ * 2. So sánh Gói tin UAV & Lịch sử Đồng bộ Offline (SQLite Local → MQTT Bulk):
  *    - Khớp luồng 3 topic MQTT của Dev 5 (LTJ-25): Handshake → Bulk (10 bản ghi/lô) → Complete
  *    - Cho phép lọc, tìm kiếm, giả lập phiên đồng bộ mới, đồng bộ lại phiên gián đoạn (Retry)
  *    - Modal xem chi tiết từng lô dữ liệu cảm biến & JSON Bulk Payload
@@ -51,6 +51,9 @@ import {
   TrendingDown,
   Minus,
   WifiOff,
+  Thermometer,
+  Plus,
+  ShieldCheck,
 } from 'lucide-react';
 import type { RootState, AppDispatch } from '../store';
 import {
@@ -59,10 +62,14 @@ import {
   loadUavSyncSessions,
   setZoneAId,
   setZoneBId,
+  setZoneCId,
   swapZones,
   setComparisonMetric,
   setTimeRange,
   setChartMode,
+  setUavZoneAId,
+  setUavZoneBId,
+  swapUavZones,
   setSyncFilterUav,
   setSyncFilterStatus,
   setSyncFilterSearch,
@@ -80,14 +87,22 @@ import {
   SYNC_STATUS_LABELS,
   SYNC_TOPICS,
   type ComparisonMetric,
+  type ComparisonTab,
   type TimeRangePreset,
   type SyncStatus,
   type UavSyncSession,
 } from '../types/analytics';
-import { buildBulkPayload, formatDuration, roundTo } from '../services/analyticsService';
+import {
+  buildBulkPayload,
+  computeUavZonePacketComparison,
+  evaluateZoneAnomaly,
+  fetchZoneLatestSnapshot,
+  formatDuration,
+  roundTo,
+  type ZoneLatestSnapshot,
+} from '../services/analyticsService';
 import './ZoneComparisonSync.css';
 
-// Đăng ký đầy đủ cả LineElement và BarElement cho Chart.js
 ChartJS.register(
   CategoryScale,
   LinearScale,
@@ -99,6 +114,60 @@ ChartJS.register(
   Filler,
 );
 
+function formatPacketTime(iso?: string | null): string {
+  if (!iso) return 'Chưa có gói tin';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Chưa rõ thời gian';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())} · ${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+
+function formatPacketTimeShort(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())} ${p(d.getDate())}/${p(d.getMonth() + 1)}`;
+}
+
+function computePacketTimeGap(
+  isoA?: string | null,
+  isoB?: string | null,
+): { label: string; isLargeGap: boolean } {
+  if (!isoA || !isoB) {
+    return { label: 'Chưa đủ 2 mốc giờ', isLargeGap: false };
+  }
+  const msA = new Date(isoA).getTime();
+  const msB = new Date(isoB).getTime();
+  if (Number.isNaN(msA) || Number.isNaN(msB)) {
+    return { label: 'Không xác định', isLargeGap: false };
+  }
+  const diffMs = Math.abs(msA - msB);
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  const isLargeGap = diffMs >= 3_600_000; // >= 1 giờ
+
+  if (totalMinutes < 1) {
+    return { label: 'Cùng lúc (< 1 phút)', isLargeGap: false };
+  }
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const mins = totalMinutes % 60;
+
+  if (days > 0) {
+    return {
+      label: hours > 0 ? `${days} ngày ${hours} giờ` : `${days} ngày`,
+      isLargeGap: true,
+    };
+  }
+  if (hours > 0) {
+    return {
+      label: mins > 0 ? `${hours} giờ ${mins} phút` : `${hours} giờ`,
+      isLargeGap,
+    };
+  }
+  return { label: `${mins} phút`, isLargeGap: false };
+}
+
 export default function ZoneComparisonSync() {
   const dispatch = useDispatch<AppDispatch>();
   const {
@@ -106,12 +175,17 @@ export default function ZoneComparisonSync() {
     uavs,
     zoneAId,
     zoneBId,
+    zoneCId,
+    uavZoneAId,
+    uavZoneBId,
     metric,
     timeRange,
     chartMode,
     seriesA,
     seriesB,
+    seriesC,
     loadingSeries,
+    syncSessions,
     syncFilter,
   } = useSelector((state: RootState) => state.analytics);
 
@@ -119,6 +193,9 @@ export default function ZoneComparisonSync() {
   const syncStats = useSelector(selectSyncStats);
   const selectedSession = useSelector(selectSelectedSyncSession);
 
+  const [activeTab, setActiveTab] = useState<ComparisonTab>('sensors');
+  const [enableZoneC, setEnableZoneC] = useState(false);
+  const [snapshots, setSnapshots] = useState<Record<number, ZoneLatestSnapshot>>({});
   const [simToast, setSimToast] = useState<string | null>(null);
   const simToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -128,9 +205,10 @@ export default function ZoneComparisonSync() {
     };
   }, []);
 
-  // Khởi tạo danh sách Zone/UAV, tải dữ liệu lịch sử Sync lần đầu và tự động đồng bộ mỗi 5 giây
+  // Khởi tạo danh sách Zone/UAV, tải dữ liệu F07 & lịch sử Sync lần đầu, tự động đồng bộ mỗi 5 giây
   useEffect(() => {
     dispatch(initAnalyticsMetadata()).then(() => {
+      dispatch(loadComparisonSeries());
       dispatch(loadUavSyncSessions());
     });
     const pollTimer = window.setInterval(() => {
@@ -139,58 +217,113 @@ export default function ZoneComparisonSync() {
     return () => window.clearInterval(pollTimer);
   }, [dispatch]);
 
-  // Tự động tải lại chuỗi thời gian khi đổi Zone A, Zone B, Chỉ số hoặc Khung thời gian
+  // Tải lại chuỗi dữ liệu F07 khi đổi Zone, Chỉ số hoặc Khung thời gian
   useEffect(() => {
     dispatch(loadComparisonSeries());
-  }, [dispatch, zoneAId, zoneBId, metric, timeRange]);
+  }, [dispatch, zoneAId, zoneBId, zoneCId, metric, timeRange]);
 
+  // Tải ảnh chụp 7 chỉ số mới nhất cho các Zone đang chọn (Bảng đối chiếu nhanh F07)
+  useEffect(() => {
+    let cancelled = false;
+    const ids = enableZoneC ? [zoneAId, zoneBId, zoneCId] : [zoneAId, zoneBId];
+    const uniqueIds = Array.from(new Set(ids));
+    const targetZones = uniqueIds
+      .map(id => zones.find(z => z.id === id) ?? { id, name: `Khu vực ${id}`, cropType: '' });
+
+    Promise.all(targetZones.map(z => fetchZoneLatestSnapshot(z))).then(results => {
+      if (cancelled) return;
+      const next: Record<number, ZoneLatestSnapshot> = {};
+      for (const item of results) {
+        next[item.zoneId] = item;
+      }
+      setSnapshots(next);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [zones, zoneAId, zoneBId, zoneCId, enableZoneC]);
+
+  // Thông tin các Zone cho F07
   const metricCfg = METRIC_CONFIG[metric];
   const zoneAName = zones.find(z => z.id === zoneAId)?.name ?? seriesA.zoneName;
   const zoneBName = zones.find(z => z.id === zoneBId)?.name ?? seriesB.zoneName;
+  const zoneCName = zones.find(z => z.id === zoneCId)?.name ?? seriesC.zoneName;
 
-  // Tính toán độ lệch Delta (Zone A - Zone B)
+  const zoneAPacketAt = seriesA.stats.latestRecordedAt ?? snapshots[zoneAId]?.timestamps[metric] ?? null;
+  const zoneBPacketAt = seriesB.stats.latestRecordedAt ?? snapshots[zoneBId]?.timestamps[metric] ?? null;
+  const zoneCPacketAt = seriesC.stats.latestRecordedAt ?? snapshots[zoneCId]?.timestamps[metric] ?? null;
+  const packetTimeGap = computePacketTimeGap(zoneAPacketAt, zoneBPacketAt);
+
   const deltaAvg = roundTo(seriesA.stats.avg - seriesB.stats.avg, metricCfg.decimals);
   const deltaMax = roundTo(seriesA.stats.max - seriesB.stats.max, metricCfg.decimals);
   const deltaMin = roundTo(seriesA.stats.min - seriesB.stats.min, metricCfg.decimals);
-  const deltaPct = seriesB.stats.avg > 0
-    ? roundTo(((seriesA.stats.avg - seriesB.stats.avg) / seriesB.stats.avg) * 100, 1)
+  const deltaPct = seriesB.stats.avg !== 0
+    ? roundTo(((seriesA.stats.avg - seriesB.stats.avg) / Math.abs(seriesB.stats.avg)) * 100, 1)
     : 0;
 
-  // Cấu hình dữ liệu cho Chart.js
-  const chartData = useMemo(() => {
-    const labels = seriesA.points.map(p => p.label);
-    return {
-      labels,
-      datasets: [
-        {
-          label: zoneAName,
-          data: seriesA.points.map(p => p.value),
-          borderColor: '#6366f1',
-          backgroundColor: chartMode === 'bar' ? 'rgba(99, 102, 241, 0.72)' : 'rgba(99, 102, 241, 0.14)',
-          borderWidth: 2.5,
-          fill: chartMode === 'line',
-          tension: 0.35,
-          pointRadius: timeRange === '30D' ? 2.5 : 3.5,
-          pointHoverRadius: 6,
-          borderRadius: chartMode === 'bar' ? 6 : 0,
-        },
-        {
-          label: zoneBName,
-          data: seriesB.points.map(p => p.value),
-          borderColor: '#10b981',
-          backgroundColor: chartMode === 'bar' ? 'rgba(16, 185, 129, 0.72)' : 'rgba(16, 185, 129, 0.12)',
-          borderWidth: 2.5,
-          fill: chartMode === 'line',
-          tension: 0.35,
-          pointRadius: timeRange === '30D' ? 2.5 : 3.5,
-          pointHoverRadius: 6,
-          borderRadius: chartMode === 'bar' ? 6 : 0,
-        },
-      ],
-    };
-  }, [seriesA, seriesB, zoneAName, zoneBName, chartMode, timeRange]);
+  const anomalyEval = useMemo(() => {
+    const list = [
+      { zoneName: zoneAName, stats: seriesA.stats },
+      { zoneName: zoneBName, stats: seriesB.stats },
+    ];
+    if (enableZoneC) {
+      list.push({ zoneName: zoneCName, stats: seriesC.stats });
+    }
+    return evaluateZoneAnomaly(metric, list);
+  }, [metric, zoneAName, zoneBName, zoneCName, seriesA.stats, seriesB.stats, seriesC.stats, enableZoneC]);
 
-  const chartOptions = useMemo(() => ({
+  const sensorChartData = useMemo(() => {
+    const labels = seriesA.points.map(p => p.label);
+    const datasets = [
+      {
+        label: zoneAName,
+        data: seriesA.points.map(p => p.value),
+        borderColor: '#6366f1',
+        backgroundColor: chartMode === 'bar' ? 'rgba(99, 102, 241, 0.78)' : 'rgba(99, 102, 241, 0.14)',
+        borderWidth: 2.5,
+        fill: chartMode === 'line',
+        tension: 0.35,
+        spanGaps: true,
+        pointRadius: timeRange === '30D' ? 2.5 : 3.5,
+        pointHoverRadius: 6,
+        borderRadius: chartMode === 'bar' ? 6 : 0,
+      },
+      {
+        label: zoneBName,
+        data: seriesB.points.map(p => p.value),
+        borderColor: '#10b981',
+        backgroundColor: chartMode === 'bar' ? 'rgba(16, 185, 129, 0.78)' : 'rgba(16, 185, 129, 0.12)',
+        borderWidth: 2.5,
+        fill: chartMode === 'line',
+        tension: 0.35,
+        spanGaps: true,
+        pointRadius: timeRange === '30D' ? 2.5 : 3.5,
+        pointHoverRadius: 6,
+        borderRadius: chartMode === 'bar' ? 6 : 0,
+      },
+    ];
+
+    if (enableZoneC) {
+      datasets.push({
+        label: zoneCName,
+        data: seriesC.points.map(p => p.value),
+        borderColor: '#f59e0b',
+        backgroundColor: chartMode === 'bar' ? 'rgba(245, 158, 11, 0.78)' : 'rgba(245, 158, 11, 0.12)',
+        borderWidth: 2.5,
+        fill: chartMode === 'line',
+        tension: 0.35,
+        spanGaps: true,
+        pointRadius: timeRange === '30D' ? 2.5 : 3.5,
+        pointHoverRadius: 6,
+        borderRadius: chartMode === 'bar' ? 6 : 0,
+      });
+    }
+
+    return { labels, datasets };
+  }, [seriesA, seriesB, seriesC, zoneAName, zoneBName, zoneCName, chartMode, timeRange, enableZoneC]);
+
+  const sensorChartOptions = useMemo(() => ({
     responsive: true,
     maintainAspectRatio: false,
     interaction: {
@@ -226,7 +359,7 @@ export default function ZoneComparisonSync() {
     },
     scales: {
       x: {
-        grid: { color: 'rgba(15, 23, 42, 0.08)' },
+        grid: { color: 'rgba(15, 23, 42, 0.06)' },
         ticks: { color: '#475569', font: { size: 11 } },
       },
       y: {
@@ -239,6 +372,97 @@ export default function ZoneComparisonSync() {
       },
     },
   }), [metricCfg.unit]);
+
+  // So sánh gói tin UAV giữa 2 khu vực
+  const uavZoneAName = zones.find(z => z.id === uavZoneAId)?.name ?? `Khu vực ${uavZoneAId}`;
+  const uavZoneBName = zones.find(z => z.id === uavZoneBId)?.name ?? `Khu vực ${uavZoneBId}`;
+
+  const uavStatsA = useMemo(
+    () => computeUavZonePacketComparison(syncSessions, uavZoneAId, uavZoneAName),
+    [syncSessions, uavZoneAId, uavZoneAName],
+  );
+  const uavStatsB = useMemo(
+    () => computeUavZonePacketComparison(syncSessions, uavZoneBId, uavZoneBName),
+    [syncSessions, uavZoneBId, uavZoneBName],
+  );
+
+  const uavPacketChartData = useMemo(() => ({
+    labels: [
+      'Tổng phiên Sync',
+      'Phiên hoàn tất',
+      'Bản ghi đã đồng bộ',
+      'Bản ghi tồn SQLite',
+      'Số lô Bulk (10 rec/lô)',
+    ],
+    datasets: [
+      {
+        label: uavZoneAName,
+        data: [
+          uavStatsA.totalSessions,
+          uavStatsA.completedSessions,
+          uavStatsA.syncedRecords,
+          uavStatsA.pendingRecords,
+          uavStatsA.totalBatches,
+        ],
+        backgroundColor: 'rgba(99, 102, 241, 0.78)',
+        borderColor: '#6366f1',
+        borderWidth: 1.5,
+        borderRadius: 6,
+      },
+      {
+        label: uavZoneBName,
+        data: [
+          uavStatsB.totalSessions,
+          uavStatsB.completedSessions,
+          uavStatsB.syncedRecords,
+          uavStatsB.pendingRecords,
+          uavStatsB.totalBatches,
+        ],
+        backgroundColor: 'rgba(14, 165, 233, 0.78)',
+        borderColor: '#0ea5e9',
+        borderWidth: 1.5,
+        borderRadius: 6,
+      },
+    ],
+  }), [uavZoneAName, uavZoneBName, uavStatsA, uavStatsB]);
+
+  const uavPacketChartOptions = useMemo(() => ({
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: {
+      mode: 'index' as const,
+      intersect: false,
+    },
+    plugins: {
+      legend: {
+        display: true,
+        position: 'top' as const,
+        labels: {
+          color: '#334155',
+          usePointStyle: true,
+          padding: 18,
+          font: { size: 12, weight: 600 as const },
+        },
+      },
+      tooltip: {
+        backgroundColor: 'rgba(15, 23, 42, 0.94)',
+        titleColor: '#f8fafc',
+        bodyColor: '#e2e8f0',
+        padding: 12,
+      },
+    },
+    scales: {
+      x: {
+        grid: { color: 'rgba(15, 23, 42, 0.06)' },
+        ticks: { color: '#475569', font: { size: 11 } },
+      },
+      y: {
+        beginAtZero: true,
+        grid: { color: 'rgba(15, 23, 42, 0.08)' },
+        ticks: { color: '#475569', font: { size: 11 } },
+      },
+    },
+  }), []);
 
   const showSimToast = (message: string, durationMs: number) => {
     setSimToast(message);
@@ -278,6 +502,11 @@ export default function ZoneComparisonSync() {
     });
   };
 
+  const formatSigned = (val: number, suffix = '') => {
+    const formatted = val.toLocaleString('vi-VN');
+    return val > 0 ? `+${formatted}${suffix}` : `${formatted}${suffix}`;
+  };
+
   return (
     <div className="zcs-page">
       {/* Thông báo nhanh khi giả lập / đồng bộ bù */}
@@ -289,53 +518,502 @@ export default function ZoneComparisonSync() {
         </div>
       )}
 
-      {/* ====================================================================
-          PHẦN 1: BIỂU ĐỒ SO SÁNH 2 KHU VỰC (ZONE COMPARISON - F07)
-         ==================================================================== */}
-      <section className="zcs-section">
+      {/* Thanh chuyển Tab giữa F07 (So sánh Môi trường) & So sánh Gói tin / Đồng bộ UAV */}
+      <div className="zcs-main-tabs" role="tablist" aria-label="Chế độ so sánh">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'sensors'}
+          className={`zcs-main-tab ${activeTab === 'sensors' ? 'active' : ''}`}
+          onClick={() => setActiveTab('sensors')}
+        >
+          <Thermometer size={16} />
+          <span>So sánh Chỉ số Môi trường (F07)</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'uav-packets'}
+          className={`zcs-main-tab ${activeTab === 'uav-packets' ? 'active' : ''}`}
+          onClick={() => setActiveTab('uav-packets')}
+        >
+          <Plane size={16} />
+          <span>So sánh Gói tin &amp; Đồng bộ UAV</span>
+        </button>
+      </div>
+
+      {activeTab === 'sensors' ? (
+        <>
+          {/* ====================================================================
+              PHẦN 1: SO SÁNH CHỈ SỐ MÔI TRƯỜNG GIỮA CÁC ZONE (F07)
+             ==================================================================== */}
+          <section className="zcs-section">
+            <div className="zcs-section-header">
+              <div>
+                <div className="zcs-badge-row">
+                  <span className="zcs-feature-tag">F07 · ZONE COMPARISON</span>
+                  <span className="zcs-source-badge">
+                    {seriesA.source === 'API' ? '🟢 Dữ liệu Backend API' : '⚡ Dữ liệu Mô phỏng (Offline)'}
+                  </span>
+                </div>
+                <h2>So sánh Chỉ số Môi trường &amp; Thời tiết giữa các Khu vực</h2>
+                <p>
+                  Đối chiếu biến thiên nhiệt độ, độ ẩm không khí, độ ẩm đất, ánh sáng và độ pH giữa nhiều khu vực canh tác để phát hiện chênh lệch bất thường.
+                </p>
+              </div>
+
+              <div className="zcs-chart-mode-group">
+                <button
+                  type="button"
+                  className={`zcs-mode-btn ${chartMode === 'line' ? 'active' : ''}`}
+                  onClick={() => dispatch(setChartMode('line'))}
+                >
+                  <ChartLine size={15} />
+                  Biểu đồ Đường
+                </button>
+                <button
+                  type="button"
+                  className={`zcs-mode-btn ${chartMode === 'bar' ? 'active' : ''}`}
+                  onClick={() => dispatch(setChartMode('bar'))}
+                >
+                  <ChartColumn size={15} />
+                  Biểu đồ Cột
+                </button>
+              </div>
+            </div>
+
+            {/* Bộ chọn Khu vực (2 hoặc 3 Zone) + Chỉ số + Khung thời gian */}
+            <div className="zcs-controls-bar">
+              <div className="zcs-zone-pickers">
+                <div className="zcs-control-field zone-a">
+                  <label>
+                    <span className="zone-dot-indicator indigo" />
+                    Khu vực 1 (Zone A)
+                  </label>
+                  <select
+                    value={zoneAId}
+                    onChange={e => dispatch(setZoneAId(Number(e.target.value)))}
+                  >
+                    {zones.map(z => (
+                      <option key={z.id} value={z.id}>
+                        {z.name} ({z.cropType})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  className="zcs-swap-btn"
+                  onClick={() => dispatch(swapZones())}
+                  title="Đảo vị trí Zone A và Zone B"
+                >
+                  <ArrowLeftRight size={16} />
+                </button>
+
+                <div className="zcs-control-field zone-b">
+                  <label>
+                    <span className="zone-dot-indicator emerald" />
+                    Khu vực 2 (Zone B)
+                  </label>
+                  <select
+                    value={zoneBId}
+                    onChange={e => dispatch(setZoneBId(Number(e.target.value)))}
+                  >
+                    {zones.map(z => (
+                      <option key={z.id} value={z.id}>
+                        {z.name} ({z.cropType})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {enableZoneC ? (
+                  <div className="zcs-control-field zone-c">
+                    <label>
+                      <span className="zone-dot-indicator amber" />
+                      Khu vực 3 (Zone C)
+                      <button
+                        type="button"
+                        className="zcs-remove-zone-btn"
+                        onClick={() => setEnableZoneC(false)}
+                        title="Ẩn Khu vực 3"
+                      >
+                        <X size={13} />
+                      </button>
+                    </label>
+                    <select
+                      value={zoneCId}
+                      onChange={e => dispatch(setZoneCId(Number(e.target.value)))}
+                    >
+                      {zones.map(z => (
+                        <option key={z.id} value={z.id}>
+                          {z.name} ({z.cropType})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="zcs-add-zone-btn"
+                    onClick={() => setEnableZoneC(true)}
+                    title="Thêm khu vực thứ 3 để đối chiếu nhiều Zone cùng lúc"
+                  >
+                    <Plus size={15} />
+                    Thêm Zone 3
+                  </button>
+                )}
+              </div>
+
+              <div className="zcs-metric-time-pickers">
+                <div className="zcs-control-field">
+                  <label>Khung thời gian ({TIME_RANGE_LABELS[timeRange]})</label>
+                  <div className="zcs-time-pills">
+                    {(['1H', '24H', '7D', '30D'] as TimeRangePreset[]).map(range => (
+                      <button
+                        key={range}
+                        type="button"
+                        className={`zcs-time-pill ${timeRange === range ? 'active' : ''}`}
+                        onClick={() => dispatch(setTimeRange(range))}
+                      >
+                        {range}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Thanh chọn 7 chỉ số môi trường (F07) */}
+            <div className="zcs-metric-pills">
+              {(Object.keys(METRIC_CONFIG) as ComparisonMetric[]).map(m => {
+                const cfg = METRIC_CONFIG[m];
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`zcs-metric-pill ${metric === m ? 'active' : ''}`}
+                    onClick={() => dispatch(setComparisonMetric(m))}
+                  >
+                    <span>{cfg.icon}</span>
+                    <span>{cfg.label}</span>
+                    <small>{cfg.unit}</small>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Banner đánh giá chênh lệch bất thường (F07) */}
+            <div className={`zcs-anomaly-banner ${anomalyEval.isAnomaly ? 'warning' : 'normal'}`}>
+              {anomalyEval.isAnomaly ? <TriangleAlert size={18} /> : <ShieldCheck size={18} />}
+              <div>
+                <strong>
+                  {anomalyEval.isAnomaly ? 'Cảnh báo chênh lệch bất thường' : 'Chênh lệch trong ngưỡng bình thường'}
+                </strong>
+                <span>{anomalyEval.summary}</span>
+              </div>
+            </div>
+
+            {/* Thẻ thống kê đối chiếu từng Zone & Độ lệch Delta */}
+            <div className={`zcs-compare-cards ${enableZoneC ? 'four-cols' : ''}`}>
+              <div className="zcs-compare-card zone-a-card">
+                <div className="card-head">
+                  <span className="zone-pill indigo">ZONE A</span>
+                  <h4>{zoneAName}</h4>
+                </div>
+                <div className="card-main-val">
+                  <strong>
+                    {seriesA.stats.count > 0 ? seriesA.stats.avg.toLocaleString('vi-VN') : '—'}
+                  </strong>
+                  <span>{metricCfg.unit} (Trung bình · {seriesA.stats.count} điểm)</span>
+                </div>
+                <div className="card-sub-stats">
+                  <div>
+                    <span>Mới nhất</span>
+                    <strong>{seriesA.stats.count > 0 ? `${seriesA.stats.latest.toLocaleString('vi-VN')} ${metricCfg.unit}` : '—'}</strong>
+                  </div>
+                  <div>
+                    <span>Thấp nhất</span>
+                    <strong>{seriesA.stats.count > 0 ? `${seriesA.stats.min.toLocaleString('vi-VN')} ${metricCfg.unit}` : '—'}</strong>
+                  </div>
+                  <div>
+                    <span>Cao nhất</span>
+                    <strong>{seriesA.stats.count > 0 ? `${seriesA.stats.max.toLocaleString('vi-VN')} ${metricCfg.unit}` : '—'}</strong>
+                  </div>
+                </div>
+                <div className="card-packet-time">
+                  <Clock size={12} />
+                  <span>Gói tin lúc: <strong>{formatPacketTime(zoneAPacketAt)}</strong></span>
+                </div>
+              </div>
+
+              <div className="zcs-compare-card zone-b-card">
+                <div className="card-head">
+                  <span className="zone-pill emerald">ZONE B</span>
+                  <h4>{zoneBName}</h4>
+                </div>
+                <div className="card-main-val">
+                  <strong>
+                    {seriesB.stats.count > 0 ? seriesB.stats.avg.toLocaleString('vi-VN') : '—'}
+                  </strong>
+                  <span>{metricCfg.unit} (Trung bình · {seriesB.stats.count} điểm)</span>
+                </div>
+                <div className="card-sub-stats">
+                  <div>
+                    <span>Mới nhất</span>
+                    <strong>{seriesB.stats.count > 0 ? `${seriesB.stats.latest.toLocaleString('vi-VN')} ${metricCfg.unit}` : '—'}</strong>
+                  </div>
+                  <div>
+                    <span>Thấp nhất</span>
+                    <strong>{seriesB.stats.count > 0 ? `${seriesB.stats.min.toLocaleString('vi-VN')} ${metricCfg.unit}` : '—'}</strong>
+                  </div>
+                  <div>
+                    <span>Cao nhất</span>
+                    <strong>{seriesB.stats.count > 0 ? `${seriesB.stats.max.toLocaleString('vi-VN')} ${metricCfg.unit}` : '—'}</strong>
+                  </div>
+                </div>
+                <div className="card-packet-time">
+                  <Clock size={12} />
+                  <span>Gói tin lúc: <strong>{formatPacketTime(zoneBPacketAt)}</strong></span>
+                </div>
+              </div>
+
+              {enableZoneC && (
+                <div className="zcs-compare-card zone-c-card">
+                  <div className="card-head">
+                    <span className="zone-pill amber">ZONE C</span>
+                    <h4>{zoneCName}</h4>
+                  </div>
+                  <div className="card-main-val">
+                    <strong>
+                      {seriesC.stats.count > 0 ? seriesC.stats.avg.toLocaleString('vi-VN') : '—'}
+                    </strong>
+                    <span>{metricCfg.unit} (Trung bình · {seriesC.stats.count} điểm)</span>
+                  </div>
+                  <div className="card-sub-stats">
+                    <div>
+                      <span>Mới nhất</span>
+                      <strong>{seriesC.stats.count > 0 ? `${seriesC.stats.latest.toLocaleString('vi-VN')} ${metricCfg.unit}` : '—'}</strong>
+                    </div>
+                    <div>
+                      <span>Thấp nhất</span>
+                      <strong>{seriesC.stats.count > 0 ? `${seriesC.stats.min.toLocaleString('vi-VN')} ${metricCfg.unit}` : '—'}</strong>
+                    </div>
+                    <div>
+                      <span>Cao nhất</span>
+                      <strong>{seriesC.stats.count > 0 ? `${seriesC.stats.max.toLocaleString('vi-VN')} ${metricCfg.unit}` : '—'}</strong>
+                    </div>
+                  </div>
+                  <div className="card-packet-time">
+                    <Clock size={12} />
+                    <span>Gói tin lúc: <strong>{formatPacketTime(zoneCPacketAt)}</strong></span>
+                  </div>
+                </div>
+              )}
+
+              <div className="zcs-compare-card delta-card">
+                <div className="card-head">
+                  <span className="zone-pill amber">CHÊNH LỆCH (ZONE A − ZONE B)</span>
+                  <h4>{metricCfg.icon} {metricCfg.label}</h4>
+                </div>
+                <div className="card-main-val">
+                  <strong className={deltaAvg >= 0 ? 'pos' : 'neg'}>
+                    {formatSigned(deltaAvg)}
+                  </strong>
+                  <span>{metricCfg.unit} ({formatSigned(deltaPct, '%')})</span>
+                </div>
+                <div className="card-sub-stats">
+                  <div>
+                    <span>Δ Đỉnh (Max)</span>
+                    <strong>{formatSigned(deltaMax, ` ${metricCfg.unit}`)}</strong>
+                  </div>
+                  <div>
+                    <span>Δ Đáy (Min)</span>
+                    <strong>{formatSigned(deltaMin, ` ${metricCfg.unit}`)}</strong>
+                  </div>
+                  <div>
+                    <span>Khu cao hơn</span>
+                    <strong className="trend-label">
+                      {deltaAvg > 0 ? (
+                        <><TrendingUp size={13} /> Zone A</>
+                      ) : deltaAvg < 0 ? (
+                        <><TrendingDown size={13} /> Zone B</>
+                      ) : (
+                        <><Minus size={13} /> Tương đương</>
+                      )}
+                    </strong>
+                  </div>
+                </div>
+                <div className={`card-packet-time ${packetTimeGap.isLargeGap ? 'warn' : ''}`}>
+                  <Clock size={12} />
+                  <span>
+                    Lệch giờ 2 gói tin: <strong>{packetTimeGap.label}</strong>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Biểu đồ Đường / Cột đối chiếu theo thời gian */}
+            <div className="zcs-chart-box">
+              {loadingSeries && (
+                <div className="zcs-chart-loading">
+                  <RefreshCw size={18} className="spin" />
+                  <span>Đang tổng hợp dữ liệu so sánh...</span>
+                </div>
+              )}
+              {chartMode === 'line' ? (
+                <Line data={sensorChartData} options={sensorChartOptions} />
+              ) : (
+                <Bar data={sensorChartData} options={sensorChartOptions} />
+              )}
+            </div>
+          </section>
+
+          {/* ====================================================================
+              BẢNG ĐỐI CHIẾU NHANH ĐA CHỈ SỐ (7 CHỈ SỐ MÔI TRƯỜNG)
+             ==================================================================== */}
+          <section className="zcs-section">
+            <div className="zcs-section-header">
+              <div>
+                <div className="zcs-badge-row">
+                  <span className="zcs-feature-tag">MULTI-METRIC SNAPSHOT</span>
+                </div>
+                <h2>Bảng Đối chiếu nhanh Toàn bộ Chỉ số Môi trường</h2>
+                <p>
+                  Nhấn vào từng dòng chỉ số để xem biểu đồ diễn biến chi tiết ở trên. Hệ thống tự động đánh dấu chỉ số có mức chênh lệch vượt ngưỡng.
+                </p>
+              </div>
+            </div>
+
+            <div className="zcs-table-wrap">
+              <table className="zcs-table">
+                <thead>
+                  <tr>
+                    <th>Chỉ số môi trường</th>
+                    <th>{zoneAName}</th>
+                    <th>{zoneBName}</th>
+                    {enableZoneC && <th>{zoneCName}</th>}
+                    <th>Biên độ chênh lệch</th>
+                    <th>Đánh giá F07</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(Object.keys(METRIC_CONFIG) as ComparisonMetric[]).map(m => {
+                    const cfg = METRIC_CONFIG[m];
+                    const valA = snapshots[zoneAId]?.values[m] ?? null;
+                    const valB = snapshots[zoneBId]?.values[m] ?? null;
+                    const valC = enableZoneC ? (snapshots[zoneCId]?.values[m] ?? null) : null;
+                    const validVals = [valA, valB, ...(enableZoneC ? [valC] : [])].filter(
+                      (v): v is number => v !== null,
+                    );
+                    const spread = validVals.length >= 2
+                      ? roundTo(Math.max(...validVals) - Math.min(...validVals), cfg.decimals)
+                      : null;
+                    const rowEval = evaluateZoneAnomaly(m, [
+                      {
+                        zoneName: zoneAName,
+                        stats: { avg: valA ?? 0, min: valA ?? 0, max: valA ?? 0, latest: valA ?? 0, count: valA !== null ? 1 : 0 },
+                      },
+                      {
+                        zoneName: zoneBName,
+                        stats: { avg: valB ?? 0, min: valB ?? 0, max: valB ?? 0, latest: valB ?? 0, count: valB !== null ? 1 : 0 },
+                      },
+                      ...(enableZoneC
+                        ? [{
+                            zoneName: zoneCName,
+                            stats: { avg: valC ?? 0, min: valC ?? 0, max: valC ?? 0, latest: valC ?? 0, count: valC !== null ? 1 : 0 },
+                          }]
+                        : []),
+                    ]);
+
+                    return (
+                      <tr
+                        key={m}
+                        className={`zcs-clickable-row ${metric === m ? 'zcs-selected-metric-row' : ''}`}
+                        onClick={() => dispatch(setComparisonMetric(m))}
+                      >
+                        <td>
+                          <strong>{cfg.icon} {cfg.label}</strong>
+                        </td>
+                        <td>
+                          <div>{valA !== null ? `${valA.toLocaleString('vi-VN')} ${cfg.unit}` : '—'}</div>
+                          {formatPacketTimeShort(snapshots[zoneAId]?.timestamps?.[m]) && (
+                            <div className="zcs-cell-time">{formatPacketTimeShort(snapshots[zoneAId]?.timestamps?.[m])}</div>
+                          )}
+                        </td>
+                        <td>
+                          <div>{valB !== null ? `${valB.toLocaleString('vi-VN')} ${cfg.unit}` : '—'}</div>
+                          {formatPacketTimeShort(snapshots[zoneBId]?.timestamps?.[m]) && (
+                            <div className="zcs-cell-time">{formatPacketTimeShort(snapshots[zoneBId]?.timestamps?.[m])}</div>
+                          )}
+                        </td>
+                        {enableZoneC && (
+                          <td>
+                            <div>{valC !== null ? `${valC.toLocaleString('vi-VN')} ${cfg.unit}` : '—'}</div>
+                            {formatPacketTimeShort(snapshots[zoneCId]?.timestamps?.[m]) && (
+                              <div className="zcs-cell-time">{formatPacketTimeShort(snapshots[zoneCId]?.timestamps?.[m])}</div>
+                            )}
+                          </td>
+                        )}
+                        <td>
+                          {spread !== null ? (
+                            <strong>{spread.toLocaleString('vi-VN')} {cfg.unit}</strong>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          {validVals.length < 2 ? (
+                            <span className="zcs-zone-chip">Chưa đủ dữ liệu</span>
+                          ) : rowEval.isAnomaly ? (
+                            <span className="zcs-status-badge partial">
+                              <TriangleAlert size={13} /> Chênh lệch bất thường
+                            </span>
+                          ) : (
+                            <span className="zcs-status-badge completed">
+                              <CircleCheck size={13} /> Ổn định
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : (
+        <>
+          {/* ====================================================================
+              PHẦN 2: SO SÁNH GÓI TIN UAV TỪ 2 KHU VỰC & LỊCH SỬ SYNC
+             ==================================================================== */}
+          <section className="zcs-section">
         <div className="zcs-section-header">
           <div>
             <div className="zcs-badge-row">
-              <span className="zcs-feature-tag">F07 · ZONE COMPARISON</span>
-              <span className="zcs-source-badge">
-                {seriesA.source === 'API' ? '🟢 Dữ liệu Backend API' : '⚡ Dữ liệu Mô phỏng Chuẩn'}
-              </span>
+              <span className="zcs-feature-tag">UAV PACKET COMPARISON · 2 ZONES</span>
+              <span className="zcs-mqtt-badge">MQTT Topic: {SYNC_TOPICS.BULK}</span>
             </div>
-            <h2>Biểu đồ So sánh Môi trường giữa 2 Khu vực (Zone A &amp; Zone B)</h2>
-            <p>Đối chiếu trực quan biến thiên nhiệt độ, độ ẩm, ánh sáng và CO₂ theo thời gian giữa hai vùng canh tác.</p>
-          </div>
-
-          <div className="zcs-chart-mode-group">
-            <button
-              type="button"
-              className={`zcs-mode-btn ${chartMode === 'line' ? 'active' : ''}`}
-              onClick={() => dispatch(setChartMode('line'))}
-            >
-              <ChartLine size={15} />
-              Biểu đồ Đường
-            </button>
-            <button
-              type="button"
-              className={`zcs-mode-btn ${chartMode === 'bar' ? 'active' : ''}`}
-              onClick={() => dispatch(setChartMode('bar'))}
-            >
-              <ChartColumn size={15} />
-              Biểu đồ Cột
-            </button>
+            <h2>So sánh Gói tin UAV gửi về từ 2 Khu vực</h2>
+            <p>
+              Đối chiếu số lượng phiên đồng bộ, số gói tin/bản ghi đã truyền, tỷ lệ thành công và độ ổn định đường truyền UAV giữa 2 khu vực bay.
+            </p>
           </div>
         </div>
 
-        {/* Thanh bộ lọc chọn 2 Zone, Chỉ số & Khung thời gian */}
+        {/* Bộ chọn 2 Khu vực UAV */}
         <div className="zcs-controls-bar">
           <div className="zcs-zone-pickers">
             <div className="zcs-control-field zone-a">
               <label>
                 <span className="zone-dot-indicator indigo" />
-                Khu vực 1 (Zone A)
+                Khu vực UAV 1
               </label>
               <select
-                value={zoneAId}
-                onChange={e => dispatch(setZoneAId(Number(e.target.value)))}
+                value={uavZoneAId}
+                onChange={e => dispatch(setUavZoneAId(Number(e.target.value)))}
               >
                 {zones.map(z => (
                   <option key={z.id} value={z.id}>
@@ -348,20 +1026,20 @@ export default function ZoneComparisonSync() {
             <button
               type="button"
               className="zcs-swap-btn"
-              onClick={() => dispatch(swapZones())}
-              title="Đảo vị trí 2 Khu vực"
+              onClick={() => dispatch(swapUavZones())}
+              title="Đảo vị trí 2 Khu vực UAV"
             >
               <ArrowLeftRight size={16} />
             </button>
 
             <div className="zcs-control-field zone-b">
               <label>
-                <span className="zone-dot-indicator emerald" />
-                Khu vực 2 (Zone B)
+                <span className="zone-dot-indicator sky" />
+                Khu vực UAV 2
               </label>
               <select
-                value={zoneBId}
-                onChange={e => dispatch(setZoneBId(Number(e.target.value)))}
+                value={uavZoneBId}
+                onChange={e => dispatch(setUavZoneBId(Number(e.target.value)))}
               >
                 {zones.map(z => (
                   <option key={z.id} value={z.id}>
@@ -371,122 +1049,89 @@ export default function ZoneComparisonSync() {
               </select>
             </div>
           </div>
-
-          <div className="zcs-metric-time-pickers">
-            <div className="zcs-control-field">
-              <label>Chỉ số so sánh</label>
-              <select
-                value={metric}
-                onChange={e => dispatch(setComparisonMetric(e.target.value as ComparisonMetric))}
-              >
-                {(Object.keys(METRIC_CONFIG) as ComparisonMetric[]).map(m => (
-                  <option key={m} value={m}>
-                    {METRIC_CONFIG[m].icon} {METRIC_CONFIG[m].label} ({METRIC_CONFIG[m].unit})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="zcs-control-field">
-              <label>Khung thời gian</label>
-              <div className="zcs-time-pills">
-                {(['24H', '7D', '30D'] as TimeRangePreset[]).map(range => (
-                  <button
-                    type="button"
-                    key={range}
-                    className={`zcs-time-pill ${timeRange === range ? 'active' : ''}`}
-                    onClick={() => dispatch(setTimeRange(range))}
-                  >
-                    {TIME_RANGE_LABELS[range]}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
         </div>
 
-        {/* 3 Thẻ KPI Đối chiếu giữa Zone A và Zone B */}
+        {/* 3 Thẻ Đối chiếu Gói tin UAV giữa 2 Khu */}
         <div className="zcs-compare-cards">
-          {/* Card Zone A */}
           <div className="zcs-compare-card zone-a-card">
             <div className="card-head">
-              <span className="zone-pill indigo">ZONE A</span>
-              <h4>{zoneAName}</h4>
+              <span className="zone-pill indigo">UAV KHU 1</span>
+              <h4>{uavZoneAName}</h4>
             </div>
             <div className="card-main-val">
-              <strong>{seriesA.stats.avg.toLocaleString('vi-VN')}</strong>
-              <span>{metricCfg.unit} (Trung bình)</span>
+              <strong>{uavStatsA.syncedRecords.toLocaleString('vi-VN')}</strong>
+              <span>/ {uavStatsA.totalRecords.toLocaleString('vi-VN')} bản ghi ({uavStatsA.successRate}%)</span>
             </div>
             <div className="card-sub-stats">
               <div>
-                <span>Thấp nhất (Min)</span>
-                <strong>{seriesA.stats.min.toLocaleString('vi-VN')} {metricCfg.unit}</strong>
+                <span>Số phiên Sync</span>
+                <strong>{uavStatsA.totalSessions} phiên ({uavStatsA.completedSessions} đạt)</strong>
               </div>
               <div>
-                <span>Cao nhất (Max)</span>
-                <strong>{seriesA.stats.max.toLocaleString('vi-VN')} {metricCfg.unit}</strong>
+                <span>Số lô Bulk</span>
+                <strong>{uavStatsA.totalBatches} lô</strong>
               </div>
               <div>
-                <span>Mới nhất</span>
-                <strong>{seriesA.stats.latest.toLocaleString('vi-VN')} {metricCfg.unit}</strong>
+                <span>Thời gian bay TB</span>
+                <strong>{formatDuration(uavStatsA.avgFlightSeconds)}</strong>
               </div>
             </div>
           </div>
 
-          {/* Card Zone B */}
-          <div className="zcs-compare-card zone-b-card">
+          <div className="zcs-compare-card zone-sky-card">
             <div className="card-head">
-              <span className="zone-pill emerald">ZONE B</span>
-              <h4>{zoneBName}</h4>
+              <span className="zone-pill sky">UAV KHU 2</span>
+              <h4>{uavZoneBName}</h4>
             </div>
             <div className="card-main-val">
-              <strong>{seriesB.stats.avg.toLocaleString('vi-VN')}</strong>
-              <span>{metricCfg.unit} (Trung bình)</span>
+              <strong>{uavStatsB.syncedRecords.toLocaleString('vi-VN')}</strong>
+              <span>/ {uavStatsB.totalRecords.toLocaleString('vi-VN')} bản ghi ({uavStatsB.successRate}%)</span>
             </div>
             <div className="card-sub-stats">
               <div>
-                <span>Thấp nhất (Min)</span>
-                <strong>{seriesB.stats.min.toLocaleString('vi-VN')} {metricCfg.unit}</strong>
+                <span>Số phiên Sync</span>
+                <strong>{uavStatsB.totalSessions} phiên ({uavStatsB.completedSessions} đạt)</strong>
               </div>
               <div>
-                <span>Cao nhất (Max)</span>
-                <strong>{seriesB.stats.max.toLocaleString('vi-VN')} {metricCfg.unit}</strong>
+                <span>Số lô Bulk</span>
+                <strong>{uavStatsB.totalBatches} lô</strong>
               </div>
               <div>
-                <span>Mới nhất</span>
-                <strong>{seriesB.stats.latest.toLocaleString('vi-VN')} {metricCfg.unit}</strong>
+                <span>Thời gian bay TB</span>
+                <strong>{formatDuration(uavStatsB.avgFlightSeconds)}</strong>
               </div>
             </div>
           </div>
 
-          {/* Card Delta Chênh lệch */}
           <div className="zcs-compare-card delta-card">
             <div className="card-head">
-              <span className="zone-pill amber">ĐỘ LỆCH (Δ = A − B)</span>
-              <h4>Phân tích Chênh lệch</h4>
+              <span className="zone-pill amber">CHÊNH LỆCH GÓI TIN (KHU 1 − KHU 2)</span>
+              <h4>Hiệu suất Truyền tải</h4>
             </div>
             <div className="card-main-val">
-              <strong className={deltaAvg > 0 ? 'pos' : deltaAvg < 0 ? 'neg' : ''}>
-                {deltaAvg > 0 ? `+${deltaAvg.toLocaleString('vi-VN')}` : deltaAvg.toLocaleString('vi-VN')}
+              <strong className={uavStatsA.syncedRecords - uavStatsB.syncedRecords >= 0 ? 'pos' : 'neg'}>
+                {uavStatsA.syncedRecords - uavStatsB.syncedRecords > 0
+                  ? `+${(uavStatsA.syncedRecords - uavStatsB.syncedRecords).toLocaleString('vi-VN')}`
+                  : (uavStatsA.syncedRecords - uavStatsB.syncedRecords).toLocaleString('vi-VN')}
               </strong>
-              <span>{metricCfg.unit} ({deltaPct > 0 ? `+${deltaPct}%` : `${deltaPct}%`})</span>
+              <span>bản ghi đã đồng bộ</span>
             </div>
             <div className="card-sub-stats">
               <div>
-                <span>Δ Cao nhất</span>
-                <strong>{deltaMax > 0 ? `+${deltaMax}` : deltaMax} {metricCfg.unit}</strong>
+                <span>Δ Phiên Sync</span>
+                <strong>{uavStatsA.totalSessions - uavStatsB.totalSessions > 0 ? `+${uavStatsA.totalSessions - uavStatsB.totalSessions}` : uavStatsA.totalSessions - uavStatsB.totalSessions} phiên</strong>
               </div>
               <div>
-                <span>Δ Thấp nhất</span>
-                <strong>{deltaMin > 0 ? `+${deltaMin}` : deltaMin} {metricCfg.unit}</strong>
+                <span>Δ Tỷ lệ thành công</span>
+                <strong>{roundTo(uavStatsA.successRate - uavStatsB.successRate, 1) > 0 ? `+${roundTo(uavStatsA.successRate - uavStatsB.successRate, 1)}%` : `${roundTo(uavStatsA.successRate - uavStatsB.successRate, 1)}%`}</strong>
               </div>
               <div>
-                <span>Xu hướng</span>
+                <span>Khu ổn định hơn</span>
                 <strong className="trend-label">
-                  {deltaAvg > 0 ? (
-                    <><TrendingUp size={13} /> Zone A cao hơn</>
-                  ) : deltaAvg < 0 ? (
-                    <><TrendingDown size={13} /> Zone B cao hơn</>
+                  {uavStatsA.successRate > uavStatsB.successRate ? (
+                    <><TrendingUp size={13} /> UAV Khu 1</>
+                  ) : uavStatsB.successRate > uavStatsA.successRate ? (
+                    <><TrendingDown size={13} /> UAV Khu 2</>
                   ) : (
                     <><Minus size={13} /> Tương đương</>
                   )}
@@ -496,21 +1141,12 @@ export default function ZoneComparisonSync() {
           </div>
         </div>
 
-        {/* Khung Biểu đồ Chart.js */}
-        <div className="zcs-chart-box">
-          {loadingSeries ? (
-            <div className="zcs-chart-loading">Đang tổng hợp dữ liệu so sánh...</div>
-          ) : chartMode === 'line' ? (
-            <Line data={chartData} options={chartOptions} />
-          ) : (
-            <Bar data={chartData} options={chartOptions} />
-          )}
+        {/* Biểu đồ cột nhóm so sánh gói tin UAV giữa 2 khu */}
+        <div className="zcs-chart-box zcs-chart-box-compact">
+          <Bar data={uavPacketChartData} options={uavPacketChartOptions} />
         </div>
       </section>
 
-      {/* ====================================================================
-          PHẦN 2: LỊCH SỬ ĐỒNG BỘ DỮ LIỆU UAV (OFFLINE SQLITE -> MQTT BULK)
-         ==================================================================== */}
       <section className="zcs-section">
         <div className="zcs-section-header">
           <div>
@@ -734,6 +1370,8 @@ export default function ZoneComparisonSync() {
           </table>
         </div>
       </section>
+        </>
+      )}
 
       {/* ====================================================================
           MODAL CHI TIẾT PHIÊN ĐỒNG BỘ & GÓI BULK JSON (LTJ-25 COMPATIBLE)
@@ -880,6 +1518,7 @@ function SyncSessionDetailModal({
                   <th>Độ ẩm KK</th>
                   <th>Độ ẩm đất</th>
                   <th>Ánh sáng</th>
+                  <th>Độ pH</th>
                   <th>Trạng thái</th>
                   <th>Timestamp</th>
                 </tr>
@@ -889,10 +1528,11 @@ function SyncSessionDetailModal({
                   <tr key={`${rec.deviceId}-${rec.timestamp}-${idx}`}>
                     <td>{batchIdx * session.batchSize + idx + 1}</td>
                     <td><code>{rec.deviceId}</code></td>
-                    <td>{rec.temperature.toFixed(1)}°C</td>
-                    <td>{rec.humidity.toFixed(1)}%</td>
-                    <td>{rec.soilMoisture.toFixed(1)}%</td>
-                    <td>{rec.light} lux</td>
+                    <td>{typeof rec.temperature === 'number' ? `${rec.temperature.toFixed(1)}°C` : '—'}</td>
+                    <td>{typeof rec.humidity === 'number' ? `${rec.humidity.toFixed(1)}%` : '—'}</td>
+                    <td>{typeof rec.soilMoisture === 'number' ? `${rec.soilMoisture.toFixed(1)}%` : '—'}</td>
+                    <td>{typeof rec.light === 'number' ? `${Math.round(rec.light)} lux` : '—'}</td>
+                    <td>{typeof rec.ph === 'number' ? `${rec.ph.toFixed(2)} pH` : '—'}</td>
                     <td>
                       <span className={`zcs-rec-status ${rec.status.toLowerCase()}`}>
                         {rec.status}
