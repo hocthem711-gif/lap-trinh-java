@@ -57,6 +57,64 @@ public class MissionController {
         return ResponseEntity.ok(ApiResponse.success("Cập nhật trạng thái nhiệm vụ thành công", updated));
     }
 
+    @PostMapping("/missions/{id}/dispatch")
+    @Operation(summary = "Phát lệnh xuất kích nhiệm vụ bay xuống trạm UAV (hỗ trợ phân quyền từ xa vs xác nhận tại hiện trường)")
+    public ResponseEntity<ApiResponse<java.util.Map<String, Object>>> dispatchMission(
+            @PathVariable Long id,
+            @RequestBody(required = false) java.util.Map<String, Object> body) {
+        boolean fieldConfirmed = body != null && Boolean.TRUE.equals(body.get("fieldConfirmed"));
+        String requestedByRole = body != null && body.get("requestedByRole") != null
+                ? String.valueOf(body.get("requestedByRole"))
+                : null;
+        java.util.Map<String, Object> result = missionService.dispatchMission(id, fieldConfirmed, requestedByRole);
+        String msg = String.valueOf(result.getOrDefault("message", "Đã xử lý lệnh xuất kích"));
+        return ResponseEntity.ok(ApiResponse.success(msg, result));
+    }
+
+    @PostMapping("/missions/{id}/abort")
+    @Operation(summary = "Người trực trạm hủy/tạm hoãn chuyến bay kèm lý do thực địa & thời gian dự kiến khắc phục")
+    public ResponseEntity<ApiResponse<java.util.Map<String, Object>>> abortMission(
+            @PathVariable Long id,
+            @RequestBody(required = false) java.util.Map<String, Object> body) {
+        String reason = body != null && body.get("reason") != null ? String.valueOf(body.get("reason")) : null;
+        Integer estimatedFixMinutes = null;
+        if (body != null && body.get("estimatedFixMinutes") instanceof Number n) {
+            estimatedFixMinutes = n.intValue();
+        }
+        String operatorName = body != null && body.get("operatorName") != null ? String.valueOf(body.get("operatorName")) : null;
+        java.util.Map<String, Object> updated = missionService.abortMission(id, reason, estimatedFixMinutes, operatorName);
+        return ResponseEntity.ok(ApiResponse.success("Đã ghi nhận tạm hoãn chuyến bay do sự cố thực địa", updated));
+    }
+
+    @PostMapping("/missions/{id}/resolve")
+    @Operation(summary = "Người trực trạm xác nhận đã khắc phục xong sự cố, đưa UAV về sẵn sàng nhận lệnh")
+    public ResponseEntity<ApiResponse<java.util.Map<String, Object>>> resolveMissionIssue(
+            @PathVariable Long id,
+            @RequestBody(required = false) java.util.Map<String, Object> body) {
+        String resolutionNote = body != null && body.get("resolutionNote") != null ? String.valueOf(body.get("resolutionNote")) : null;
+        String operatorName = body != null && body.get("operatorName") != null ? String.valueOf(body.get("operatorName")) : null;
+        java.util.Map<String, Object> updated = missionService.resolveMissionIssue(id, resolutionNote, operatorName);
+        return ResponseEntity.ok(ApiResponse.success("Đã xác nhận khắc phục xong sự cố — UAV sẵn sàng nhận lệnh mới", updated));
+    }
+
+    @PostMapping("/missions/{id}/acknowledge")
+    @Operation(summary = "Người trực trạm xác nhận đã nhận lệnh đi kiểm tra thực địa (chuyển từ SLA 10 phút sang 45 phút)")
+    public ResponseEntity<ApiResponse<java.util.Map<String, Object>>> acknowledgeMission(
+            @PathVariable Long id,
+            @RequestBody(required = false) java.util.Map<String, Object> body) {
+        String operatorName = body != null && body.get("operatorName") != null ? String.valueOf(body.get("operatorName")) : null;
+        java.util.Map<String, Object> updated = missionService.acknowledgeMission(id, operatorName);
+        return ResponseEntity.ok(ApiResponse.success("Đã nhận lệnh đi kiểm tra thực địa (tối đa 45 phút)", updated));
+    }
+
+    @GetMapping("/missions/pending/{uavCode}")
+    @Operation(summary = "Truy vấn nhiệm vụ đang chờ xuất kích của UAV ở chế độ trực trạm")
+    public ResponseEntity<ApiResponse<Mission>> getPendingMissionForUav(@PathVariable String uavCode) {
+        Mission pending = missionService.getPendingMissionForUav(uavCode);
+        return ResponseEntity.ok(ApiResponse.success(
+                pending != null ? "Có nhiệm vụ đang chờ thực thi" : "Chưa có nhiệm vụ chờ", pending));
+    }
+
     @GetMapping("/missions/{id}/progress")
     @Operation(summary = "Lấy tiến độ chi tiết chuyến bay theo Mission ID (LTJ-32)")
     public ResponseEntity<ApiResponse<MissionProgressResponse>> getProgress(@PathVariable Long id) {
@@ -70,8 +128,11 @@ public class MissionController {
             @PathVariable Long id,
             @RequestBody UavTelemetryPayload payload) {
         Mission mission = missionService.getMissionById(id);
-        if (payload != null && (payload.getMissionName() == null || payload.getMissionName().isBlank())) {
-            payload.setMissionName(mission.getName());
+        if (payload != null) {
+            payload.setMissionId(id);
+            if (payload.getMissionName() == null || payload.getMissionName().isBlank()) {
+                payload.setMissionName(mission.getName());
+            }
         }
         MissionProgressResponse response = missionService.updateMissionProgressFromTelemetry(payload);
         return ResponseEntity.ok(ApiResponse.success("Cập nhật viễn trắc nhiệm vụ thành công", response));
