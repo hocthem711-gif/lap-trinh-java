@@ -30,6 +30,7 @@ public class GatewayService {
                 .orElseThrow(() -> new ResourceNotFoundException("Gateway", "code", code));
     }
 
+    @Transactional
     public Gateway createGateway(Gateway gateway) {
         if (gateway == null || gateway.getCode() == null || gateway.getCode().isBlank()) {
             throw new IllegalArgumentException("Mã định danh Gateway không được để trống");
@@ -39,10 +40,50 @@ public class GatewayService {
             throw new IllegalArgumentException("Gateway với mã " + normalizedCode + " đã tồn tại");
         }
         gateway.setCode(normalizedCode);
+        if (gateway.getName() != null && gateway.getName().isBlank()) {
+            gateway.setName(null);
+        }
+        if (gateway.getFirmwareVersion() != null && gateway.getFirmwareVersion().isBlank()) {
+            gateway.setFirmwareVersion(null);
+        }
         if (gateway.getStatus() == null || gateway.getStatus().isBlank()) {
             gateway.setStatus("ACTIVE");
         } else {
             gateway.setStatus(gateway.getStatus().trim().toUpperCase());
+        }
+        if (gateway.getZone() != null && gateway.getZone().getId() != null) {
+            Zone zone = zoneRepository.findById(gateway.getZone().getId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Zone", "id", gateway.getZone().getId()));
+            gateway.setZone(zone);
+        } else {
+            gateway.setZone(null);
+        }
+        return gatewayRepository.save(gateway);
+    }
+
+    @Transactional
+    public Gateway updateGateway(String code, Gateway updates) {
+        Gateway gateway = getGatewayByCode(code.trim().toUpperCase());
+        if (updates != null) {
+            if (updates.getName() != null) {
+                gateway.setName(updates.getName().isBlank() ? null : updates.getName().trim());
+            }
+            if (updates.getIpAddress() != null && !updates.getIpAddress().isBlank()) {
+                gateway.setIpAddress(updates.getIpAddress().trim());
+            }
+            if (updates.getFirmwareVersion() != null) {
+                gateway.setFirmwareVersion(updates.getFirmwareVersion().isBlank() ? null : updates.getFirmwareVersion().trim());
+            }
+            if (updates.getStatus() != null && !updates.getStatus().isBlank()) {
+                gateway.setStatus(updates.getStatus().trim().toUpperCase());
+            }
+            if (updates.getZone() != null && updates.getZone().getId() != null) {
+                Zone zone = zoneRepository.findById(updates.getZone().getId())
+                        .orElseThrow(() -> new ResourceNotFoundException("Zone", "id", updates.getZone().getId()));
+                gateway.setZone(zone);
+            } else if (updates.getZone() == null && updates.getIpAddress() != null) {
+                gateway.setZone(null);
+            }
         }
         return gatewayRepository.save(gateway);
     }

@@ -72,6 +72,7 @@ class GatewayServiceTest {
     void testCreateGateway_NormalizesCodeAndDefaultsStatus() {
         Gateway input = new Gateway(" gw-zone-b ", "192.168.1.11", null, sampleZone);
         when(gatewayRepository.existsByCode("GW-ZONE-B")).thenReturn(false);
+        when(zoneRepository.findById(1L)).thenReturn(Optional.of(sampleZone));
         when(gatewayRepository.save(any(Gateway.class))).thenAnswer(inv -> inv.getArgument(0));
 
         Gateway saved = gatewayService.createGateway(input);
@@ -129,5 +130,32 @@ class GatewayServiceTest {
         assertNotNull(updated.getZone());
         assertEquals(2L, updated.getZone().getId());
         assertEquals("Zone B - Greenhouse", updated.getZone().getName());
+    }
+
+    @Test
+    @DisplayName("F13: Update gateway metadata, status and zone")
+    void testUpdateGateway_Success() {
+        Zone targetZone = new Zone();
+        targetZone.setId(2L);
+        targetZone.setName("Zone B - Greenhouse");
+
+        Gateway updates = new Gateway();
+        updates.setName("Gateway Khu B");
+        updates.setIpAddress("192.168.1.99");
+        updates.setFirmwareVersion("v2.5.0");
+        updates.setStatus("online");
+        updates.setZone(targetZone);
+
+        when(gatewayRepository.findByCode("GW-ZONE-A")).thenReturn(Optional.of(sampleGateway));
+        when(zoneRepository.findById(2L)).thenReturn(Optional.of(targetZone));
+        when(gatewayRepository.save(any(Gateway.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Gateway updated = gatewayService.updateGateway("gw-zone-a", updates);
+
+        assertEquals("Gateway Khu B", updated.getName());
+        assertEquals("192.168.1.99", updated.getIpAddress());
+        assertEquals("v2.5.0", updated.getFirmwareVersion());
+        assertEquals("ONLINE", updated.getStatus());
+        assertEquals(2L, updated.getZone().getId());
     }
 }

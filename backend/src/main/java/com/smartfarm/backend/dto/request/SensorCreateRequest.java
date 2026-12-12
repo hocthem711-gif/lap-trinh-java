@@ -1,5 +1,6 @@
 package com.smartfarm.backend.dto.request;
 
+import com.smartfarm.backend.entity.SensorStatus;
 import com.smartfarm.backend.entity.SensorType;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -21,6 +22,7 @@ public class SensorCreateRequest {
 
     private Double latitude;
     private Double longitude;
+    private SensorStatus status;
 
     public SensorCreateRequest() {}
 
@@ -50,4 +52,7 @@ public class SensorCreateRequest {
 
     public Double getLongitude() { return longitude; }
     public void setLongitude(Double longitude) { this.longitude = longitude; }
+
+    public SensorStatus getStatus() { return status; }
+    public void setStatus(SensorStatus status) { this.status = status; }
 }

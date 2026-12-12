@@ -16,9 +16,12 @@ import {
   setSelectedMissionId,
 } from './store/slices/missionReviewExportSlice'
 import { toggleStreaming } from './store/slices/sensorRealtimeSlice'
-import { fetchUAVs } from './store/slices/deviceSlice'
+import { fetchGateways, fetchUAVs, setActiveTab, setSearchQuery } from './store/slices/deviceSlice'
+import { fetchAllSensors } from './store/slices/sensorSlice'
+import { selectAlertSummaryStats } from './store/slices/alertSlice'
 import Login from './components/Login'
 import { getSavedRoles, logout, registerUser } from './services/authService'
+import { apiRequest } from './services/api'
 import { deleteUser as deleteUserApi, getUsers as getUsersApi } from './services/userService'
 import { API_BASE_URL } from './config/apiConfig'
 import SensorOverviewMap from './components/SensorOverviewMap'
@@ -51,8 +54,6 @@ import {
   Search,
   Menu,
   Activity,
-  Battery,
-  Signal,
   Cpu,
   MapPin,
   Route,
@@ -80,7 +81,6 @@ ChartJS.register(
 
 const menuItems = [
   { label: 'Tổng quan', icon: LayoutDashboard },
-  { label: 'Quản lý UAV', icon: Plane },
   { label: 'UAV & Gateway', icon: Plane },
   { label: 'Cảm biến & Zone', icon: Cpu },
   { label: 'Cảm biến Realtime', icon: Activity },
@@ -105,6 +105,22 @@ type UserItem = {
   email: string
   role: string
   status: string
+}
+
+type MissionOverviewItem = {
+  id: number
+  status?: string
+}
+
+type DashboardSensorSummary = {
+  totalSensors: number
+  activeSensors: number
+  inactiveSensors: number
+  avgBatteryLevel: number | null
+  avgTemperature: number | null
+  avgHumidity: number | null
+  totalTelemetryToday: number
+  unreadAlertsCount: number
 }
 
 function formatRoleLabel(roles: string[]): string {
@@ -142,12 +158,17 @@ function App() {
   const openAlertsCount = useSelector(
     (state: RootState) => state.alert.alerts.filter((a) => a.status === 'OPEN').length,
   )
+  const alertSummary = useSelector(selectAlertSummaryStats)
   const deviceUavs = useSelector((state: RootState) => state.device.uavs)
+  const deviceGateways = useSelector((state: RootState) => state.device.gateways)
+  const sensorNodes = useSelector((state: RootState) => state.sensor.sensors)
 
   const [isLoggedIn, setIsLoggedIn] = useState(() => Boolean(localStorage.getItem('accessToken')))
   const [username, setUsername] = useState(() => localStorage.getItem('savedUsername') || '')
   const [userRoles, setUserRoles] = useState<string[]>(() => getSavedRoles())
   const [backendOnline, setBackendOnline] = useState<boolean>(true)
+  const [missionsOverview, setMissionsOverview] = useState<MissionOverviewItem[]>([])
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardSensorSummary | null>(null)
 
   const isAdminUser = userRoles.includes('ROLE_ADMIN')
   const isFarmManager = isAdminUser || userRoles.includes('ROLE_FARMER')
@@ -164,7 +185,8 @@ function App() {
 
   const [activePage, setActivePage] = useState(() => {
     const saved = sessionStorage.getItem('smartfarm_active_page')
-    return saved && menuItems.some((m) => m.label === saved) ? saved : 'Tổng quan'
+    const normalized = saved === 'Quản lý UAV' ? 'UAV & Gateway' : saved
+    return normalized && menuItems.some((m) => m.label === normalized) ? normalized : 'Tổng quan'
   })
 
   useEffect(() => {
@@ -177,7 +199,6 @@ function App() {
     sessionStorage.setItem('smartfarm_active_page', activePage)
   }, [activePage])
   const [globalSearch, setGlobalSearch] = useState('')
-  const [uavSearch, setUavSearch] = useState('')
   const [users, setUsers] = useState<UserItem[]>([])
   const [userSearch, setUserSearch] = useState('')
 
@@ -203,6 +224,18 @@ function App() {
     if (!isLoggedIn) return
     dispatch(initFlightMonitorData())
     dispatch(fetchUAVs())
+    dispatch(fetchGateways())
+    dispatch(fetchAllSensors())
+    apiRequest<MissionOverviewItem[]>('/missions')
+      .then((res) => {
+        if (Array.isArray(res.data)) setMissionsOverview(res.data)
+      })
+      .catch(() => setMissionsOverview([]))
+    apiRequest<DashboardSensorSummary>('/sensor-data/dashboard/summary')
+      .then((res) => {
+        if (res.data) setDashboardSummary(res.data)
+      })
+      .catch(() => setDashboardSummary(null))
     telemetrySocketClient.connect()
     const unsubTelemetry = telemetrySocketClient.subscribeTelemetry((data) => {
       dispatch(applyLiveUavTelemetry(data))
@@ -235,23 +268,25 @@ function App() {
   }, [dispatch, isLoggedIn, isAdminUser])
 
   const uavList = useMemo(() => {
-    const fromDevices = deviceUavs.map((u) => ({
-      id: u.id,
-      name: u.name,
-      model: u.model,
-      battery: Math.round(u.battery),
-      signal: Math.round(u.signal),
-      online: u.status !== 'OFFLINE',
-      status:
-        u.status === 'OFFLINE'
+    const fromDevices = deviceUavs.map((u) => {
+      const isOnline = typeof u.isConnected === 'boolean' ? u.isConnected : u.status !== 'OFFLINE'
+      return {
+        id: u.id,
+        name: u.name,
+        model: u.model,
+        battery: Math.round(u.battery),
+        signal: Math.round(u.signal),
+        online: isOnline,
+        status: !isOnline
           ? 'Ngoại tuyến'
           : u.battery <= 25
             ? 'Pin thấp'
             : u.status === 'ACTIVE'
               ? 'Đang hoạt động'
               : 'Chờ nhiệm vụ',
-      location: u.location,
-    }))
+        location: u.location,
+      }
+    })
 
     const seen = new Set(fromDevices.map((u) => u.id))
     const sessionExtras = monitorSessions
@@ -286,43 +321,80 @@ function App() {
     totalUavs > 0
       ? Math.round(uavList.reduce((sum, uav) => sum + uav.battery, 0) / totalUavs)
       : 0
-  const onlinePercent =
-    totalUavs > 0 ? Math.round((onlineUavs / totalUavs) * 100) : 0
+
+  const totalSensors = sensorNodes.length > 0 ? sensorNodes.length : (dashboardSummary?.totalSensors ?? 0)
+  const activeSensors =
+    sensorNodes.length > 0
+      ? sensorNodes.filter((s) => s.status === 'ACTIVE').length
+      : (dashboardSummary?.activeSensors ?? 0)
+  const maintenanceSensors = sensorNodes.filter((s) => s.status === 'MAINTENANCE').length
+  const inactiveSensors =
+    sensorNodes.length > 0
+      ? sensorNodes.filter((s) => s.status === 'INACTIVE' || s.status === 'ERROR').length
+      : (dashboardSummary?.inactiveSensors ?? 0)
+
+  const totalGateways = deviceGateways.length
+  const onlineGateways = deviceGateways.filter((g) => g.status === 'ONLINE').length
+  const offlineGateways = totalGateways - onlineGateways
+
+  const missionSource =
+    missionsOverview.length > 0
+      ? missionsOverview.map((m) => String(m.status ?? 'CREATED').toUpperCase())
+      : monitorSessions.map((s) => String(s.status ?? 'STANDBY').toUpperCase())
+  const missionTotal = missionSource.length
+  const missionFlying = missionSource.filter((s) =>
+    ['FLYING', 'IN_PROGRESS', 'RETURNING'].includes(s),
+  ).length
+  const missionCompleted = missionSource.filter((s) => s === 'COMPLETED').length
+  const missionIssues = missionSource.filter((s) =>
+    ['ABORTED', 'EXPIRED', 'CANCELLED', 'FAILED', 'COLLECTION_ERROR'].includes(s),
+  ).length
+  const missionPending = Math.max(0, missionTotal - missionFlying - missionCompleted - missionIssues)
+
+  const totalAllDevices = totalUavs + totalSensors + totalGateways
+  const onlineAllDevices = onlineUavs + activeSensors + onlineGateways
 
   const stats = [
     {
-      label: 'Tổng số UAV',
-      value: String(totalUavs),
-      note: 'Thiết bị trong hệ thống',
+      label: 'Đội bay UAV',
+      value: `${onlineUavs}/${totalUavs}`,
+      note: `Trực tuyến · Pin TB ${averageBattery}% · ${activeUavs} đang bay`,
       icon: Plane,
     },
     {
-      label: 'Đang hoạt động',
-      value: String(activeUavs),
-      note: 'UAV đang thực hiện nhiệm vụ',
-      icon: Activity,
+      label: 'Cảm biến & Gateway',
+      value: `${activeSensors}/${totalSensors}`,
+      note: `Cảm biến hoạt động · Gateway: ${onlineGateways}/${totalGateways} trực tuyến`,
+      icon: Cpu,
     },
     {
-      label: 'Mức pin trung bình',
-      value: `${averageBattery}%`,
-      note: 'Pin trung bình của các UAV',
-      icon: Battery,
+      label: 'Cảnh báo hệ thống',
+      value: String(alertSummary.openCount),
+      note: `${alertSummary.criticalOpenCount} nguy cấp · ${alertSummary.resolvedCount} đã xử lý`,
+      icon: ShieldAlert,
     },
     {
-      label: 'Kết nối trực tuyến',
-      value: String(onlineUavs),
-      note: `${onlinePercent}% tổng số UAV`,
-      icon: Signal,
+      label: 'Nhiệm vụ UAV',
+      value: String(missionTotal),
+      note: `${missionFlying} đang bay · ${missionCompleted} xong · ${missionIssues} sự cố`,
+      icon: ClipboardList,
     },
   ]
 
   const activityChartData = {
-    labels: ['Online', 'Offline'],
+    labels: ['UAV', 'Nút cảm biến', 'Gateway'],
     datasets: [
       {
-        label: 'Số UAV',
-        data: [onlineUavs, totalUavs - onlineUavs],
-        backgroundColor: ['#22c55e', '#ef4444'],
+        label: 'Trực tuyến / Hoạt động',
+        data: [onlineUavs, activeSensors, onlineGateways],
+        backgroundColor: ['#22c55e', '#22c55e', '#22c55e'],
+        borderRadius: 8,
+        borderWidth: 0,
+      },
+      {
+        label: 'Ngoại tuyến / Ngừng / Bảo trì',
+        data: [totalUavs - onlineUavs, inactiveSensors + maintenanceSensors, offlineGateways],
+        backgroundColor: ['#ef4444', '#ef4444', '#ef4444'],
         borderRadius: 8,
         borderWidth: 0,
       },
@@ -335,11 +407,6 @@ function App() {
       .includes(userSearch.trim().toLowerCase()),
 )
 
-  const filteredUavs = uavList.filter((uav) =>
-    `${uav.id} ${uav.name}`
-      .toLowerCase()
-      .includes(uavSearch.trim().toLowerCase()),
-  )
   const [showAddUserForm, setShowAddUserForm] = useState(false)
 
   const [newUser, setNewUser] = useState({
@@ -449,7 +516,7 @@ function App() {
                 onChange={(e) => {
                   const val = e.target.value
                   setGlobalSearch(val)
-                  if (activePage === 'Quản lý UAV') setUavSearch(val)
+                  if (activePage === 'UAV & Gateway') dispatch(setSearchQuery(val))
                   if (activePage === 'Quản lý người dùng') setUserSearch(val)
                 }}
                 onKeyDown={(e) => {
@@ -461,8 +528,9 @@ function App() {
                     if (matchedMenu) {
                       setActivePage(matchedMenu.label)
                     } else if (uavList.some((u) => `${u.id} ${u.name}`.toLowerCase().includes(q))) {
-                      setActivePage('Quản lý UAV')
-                      setUavSearch(globalSearch.trim())
+                      setActivePage('UAV & Gateway')
+                      dispatch(setActiveTab('uav'))
+                      dispatch(setSearchQuery(globalSearch.trim()))
                     }
                   }
                 }}
@@ -507,7 +575,7 @@ function App() {
                   setUsername('')
                   setUserRoles([])
                   setActivePage('Tổng quan')
-                  setUavSearch('')
+                  dispatch(setSearchQuery(''))
                 }}
               >
                 <LogOut size={15} />
@@ -525,11 +593,11 @@ function App() {
               <div className="welcome-banner">
                 <div>
                   <span className="eyebrow">
-                    UAV MONITORING PLATFORM
+                    SMART FARM &amp; UAV PLATFORM
                   </span>
-                  <h2>Trung tâm giám sát UAV</h2>
+                  <h2>Trung tâm giám sát Nông trại &amp; UAV</h2>
                   <p>
-                    Theo dõi thiết bị, kết nối và tình trạng nhiệm vụ
+                    Theo dõi thiết bị cảm biến, gateway, cảnh báo và nhiệm vụ UAV
                     tại một nơi.
                   </p>
                 </div>
@@ -542,11 +610,14 @@ function App() {
               <div className="section-title">
                 <div>
                   <h2>Tổng quan hoạt động</h2>
-                  <p>Thống kê thiết bị và kết nối hệ thống</p>
+                  <p>Thống kê thiết bị, cảnh báo và nhiệm vụ UAV (F04)</p>
                 </div>
-                <span className="date-label">Dữ liệu minh họa</span>
+                <span className={`date-label ${backendOnline ? '' : 'offline'}`}>
+                  {backendOnline ? 'Dữ liệu trực tiếp' : 'Mất kết nối Backend'}
+                </span>
               </div>
               <RedAlertToastWidget
+                canTestAlert={isAdminUser}
                 onNavigateAlertsPage={() => setActivePage('Ngưỡng & Cảnh báo')}
               />
               <div className="stats-grid">
@@ -575,8 +646,8 @@ function App() {
                 <section className="panel activity-panel">
                   <div className="panel-heading">
                     <div>
-                      <h2>Hoạt động hệ thống</h2>
-                      <p>Tình trạng vận hành hiện tại</p>
+                      <h2>Hoạt động thiết bị</h2>
+                      <p>Tình trạng trực tuyến của UAV, cảm biến và gateway</p>
                     </div>
                     <span className="status-pill">
                       <span />
@@ -587,11 +658,11 @@ function App() {
                   <div className="activity-placeholder">
                     <div className="chart-summary">
                       <div>
-                        <span>UAV trực tuyến</span>
-                        <strong>{onlineUavs} thiết bị</strong>
+                        <span>Tổng thiết bị trực tuyến</span>
+                        <strong>{onlineAllDevices} / {totalAllDevices} thiết bị</strong>
                       </div>
                       <span className="chart-live-label">
-                        Dữ liệu minh họa
+                        Đồng bộ từ Backend
                       </span>
                     </div>
 
@@ -607,20 +678,20 @@ function App() {
                 <section className="panel quick-panel">
                   <div className="panel-heading">
                     <div>
-                      <h2>Trạng thái kết nối</h2>
-                      <p>Tổng quan thiết bị</p>
+                      <h2>Trạng thái thiết bị &amp; nhiệm vụ</h2>
+                      <p>Tổng hợp theo thời gian thực</p>
                     </div>
                   </div>
 
                   <div className="connection-row">
                     <div className="connection-symbol">
-                      <Radio size={19} />
+                      <Cpu size={19} />
                     </div>
                     <div className="connection-text">
-                      <strong>Thiết bị trực tuyến</strong>
-                      <span>Kết nối bình thường</span>
+                      <strong>Cảm biến hoạt động</strong>
+                      <span>{inactiveSensors} ngừng · {maintenanceSensors} bảo trì</span>
                     </div>
-                    <strong className="connection-number">{onlineUavs}</strong>
+                    <strong className="connection-number">{activeSensors}/{totalSensors}</strong>
                   </div>
 
                   <div className="connection-row">
@@ -628,124 +699,40 @@ function App() {
                       <Plane size={19} />
                     </div>
                     <div className="connection-text">
-                      <strong>UAV đang hoạt động</strong>
-                      <span>Đang thực hiện nhiệm vụ</span>
+                      <strong>UAV &amp; Gateway trực tuyến</strong>
+                      <span>{activeUavs} UAV đang bay · {lowBatteryUavs} pin thấp</span>
                     </div>
-                    <strong className="connection-number">{activeUavs}</strong>
+                    <strong className="connection-number">
+                      {onlineUavs + onlineGateways}/{totalUavs + totalGateways}
+                    </strong>
                   </div>
 
                   <div className="connection-row">
                     <div className="connection-symbol orange">
-                      <Battery size={19} />
+                      <ShieldAlert size={19} />
                     </div>
                     <div className="connection-text">
-                      <strong>Cần kiểm tra pin</strong>
-                      <span>Thiết bị pin thấp</span>
+                      <strong>Cảnh báo đang mở</strong>
+                      <span>{alertSummary.unreadCount} chưa đọc · {alertSummary.acknowledgedCount} đã tiếp nhận</span>
                     </div>
-                    <strong className="connection-number">{lowBatteryUavs}</strong>
+                    <strong className="connection-number">{alertSummary.openCount}</strong>
+                  </div>
+
+                  <div className="connection-row">
+                    <div className="connection-symbol green">
+                      <ClipboardList size={19} />
+                    </div>
+                    <div className="connection-text">
+                      <strong>Nhiệm vụ UAV</strong>
+                      <span>{missionPending} chờ bay · {missionCompleted} xong · {missionIssues} sự cố</span>
+                    </div>
+                    <strong className="connection-number">{missionTotal}</strong>
                   </div>
                 </section>
               </div>
                <HistoryChart />
             </>
-                      ) : activePage === 'Quản lý UAV' ? (
-            /* Trang quản lý UAV */
-            <div className="uav-page">
-              <div className="section-title">
-                <div>
-                  <h2>Danh sách UAV</h2>
-                  <p>
-                    Quản lý và theo dõi trạng thái các thiết bị
-                  </p>
-                </div>
-                <span className="date-label">
-                  {uavList.length} thiết bị
-                </span>
-              </div>
-
-              <div className="panel uav-table-panel">
-                <div className="uav-toolbar">
-                  <h3>Thiết bị UAV</h3>
-                  <input
-                    type="search"
-                    value={uavSearch}
-                    onChange={(event) =>
-                      setUavSearch(event.target.value)
-                    }
-                    placeholder="Tìm theo tên hoặc mã UAV..."
-                    aria-label="Tìm theo tên hoặc mã UAV"
-                  />
-                </div>
-
-                <div className="uav-table-scroll">
-                  <table className="uav-table">
-                    <thead>
-                      <tr>
-                        <th>Mã UAV</th>
-                        <th>Tên thiết bị</th>
-                        <th>Pin</th>
-                        <th>Tín hiệu</th>
-                        <th>Trạng thái</th>
-                        <th>Vị trí</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredUavs.map((uav) => (
-                        <tr key={uav.id}>
-                          <td>
-                            <strong>{uav.id}</strong>
-                          </td>
-                          <td>
-                            <div className="uav-name">{uav.name}</div>
-                            <span className="uav-model">
-                              {uav.model}
-                            </span>
-                          </td>
-                          <td>
-                            <span
-                              className={
-                                uav.battery <= 25
-                                  ? 'battery-low'
-                                  : 'battery-value'
-                              }
-                            >
-                              <Battery size={16} />
-                              {uav.battery}%
-                            </span>
-                          </td>
-                          <td>
-                            <span className="signal-value">
-                              <Signal size={16} />
-                              {uav.signal}%
-                            </span>
-                          </td>
-                          <td>
-                            <span
-                              className={
-                                uav.status === 'Đang hoạt động'
-                                  ? 'uav-status status-active'
-                                  : uav.status === 'Pin thấp'
-                                    ? 'uav-status status-warning'
-                                    : 'uav-status status-idle'
-                              }
-                            >
-                              {uav.status}
-                            </span>
-                          </td>
-                          <td>{uav.location}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                               {filteredUavs.length === 0 && (
-                    <p className="uav-empty">
-                      Không tìm thấy UAV phù hợp.
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-                   ) : activePage === 'UAV & Gateway' ? (
+          ) : activePage === 'UAV & Gateway' ? (
             <DeviceManagement />
           ) : activePage === 'Cảm biến & Zone' ? (
             <SensorAssignment />

@@ -1,18 +1,20 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import {
-  Plane, Radio, Search, Plus, Trash2, Eye, Signal,
+  Plane, Radio, Search, Plus, Trash2, Eye, Signal, Pencil, Lock, AlertCircle,
   Activity, WifiOff, Wrench, X, Server, MapPin, Clock, Battery, Cpu
 } from 'lucide-react';
 import type { RootState, AppDispatch } from '../store';
-import type { UAV, Gateway, UAVStatus, GatewayStatus } from '../types';
+import type { UAV, Gateway, UAVStatus, GatewayStatus, Zone } from '../types';
 import {
-  fetchUAVs, fetchGateways, createUAV, createGateway, deleteUAV, deleteGateway,
-  setActiveTab, setSearchQuery, setStatusFilter,
-  selectFilteredGateways,
+  fetchUAVs, fetchGateways, createUAV, updateUAV, createGateway, updateGateway, deleteUAV, deleteGateway,
+  setActiveTab, setSearchQuery, setStatusFilter, clearError,
   type DeviceTab,
 } from '../store/slices/deviceSlice';
+import { fetchAllSensors } from '../store/slices/sensorSlice';
 import { initFlightMonitorData } from '../store/slices/flightMonitorSlice';
+import { getSavedRoles } from '../services/authService';
+import { zoneApi } from '../services/api';
 import './DeviceManagement.css';
 
 /**
@@ -58,35 +60,52 @@ function formatTimeAgo(isoString: string): string {
 // ==================== Main Component ====================
 export default function DeviceManagement() {
   const dispatch = useDispatch<AppDispatch>();
-  const { activeTab, searchQuery, statusFilter, loading, uavs: rawUavs, gateways } = useSelector((s: RootState) => s.device);
+  const { activeTab, searchQuery, statusFilter, loading, error, uavs: rawUavs, gateways: rawGateways } = useSelector((s: RootState) => s.device);
   const monitorSessions = useSelector((s: RootState) => s.flightMonitor.sessions);
-  const filteredGateways = useSelector(selectFilteredGateways);
+  const sensors = useSelector((s: RootState) => s.sensor.sensors);
 
+  const roles = getSavedRoles();
+  const canManageDevices = roles.includes('ROLE_ADMIN') || roles.includes('ROLE_OPERATOR');
+
+  const [zones, setZones] = useState<Zone[]>([]);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingUAV, setEditingUAV] = useState<UAV | null>(null);
+  const [editingGateway, setEditingGateway] = useState<Gateway | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [selectedUAV, setSelectedUAV] = useState<UAV | null>(null);
   const [selectedGateway, setSelectedGateway] = useState<Gateway | null>(null);
 
   useEffect(() => {
     dispatch(fetchUAVs());
     dispatch(fetchGateways());
+    dispatch(fetchAllSensors());
+    zoneApi.getAll().then(setZones).catch(() => setZones([]));
     if (monitorSessions.length === 0) {
       dispatch(initFlightMonitorData());
     }
   }, [dispatch, monitorSessions.length]);
 
-  // Đồng bộ thông số trực tiếp (% Pin, Tín hiệu, Trạng thái, Vị trí) với phiên Giám sát Chuyến bay
+  // Chỉ đồng bộ thông số telemetry trực tiếp khi UAV thực sự đang bay hoặc có telemetry mới hơn
   const uavs = useMemo<UAV[]>(() => {
     if (monitorSessions.length === 0) return rawUavs;
     return rawUavs.map((u) => {
+      if (u.status === 'OFFLINE' || u.isConnected === false) {
+        return u;
+      }
       const live = monitorSessions.find((s) => s.uavId === u.id);
       if (!live) return u;
-      const mappedStatus: UAVStatus =
-        live.status === 'FLYING' || live.status === 'RETURNING'
-          ? 'ACTIVE'
-          : live.status === 'COLLECTION_ERROR'
-            ? 'MAINTENANCE'
-            : 'IDLE';
+      const isLiveFlying = live.status === 'FLYING' || live.status === 'RETURNING';
+      const liveTs = live.lastTelemetryAt ? new Date(live.lastTelemetryAt).getTime() : 0;
+      const rawTs = u.lastSeen ? new Date(u.lastSeen).getTime() : 0;
+      if (!isLiveFlying && liveTs <= rawTs) {
+        return u;
+      }
+      const mappedStatus: UAVStatus = isLiveFlying
+        ? 'ACTIVE'
+        : live.status === 'COLLECTION_ERROR'
+          ? 'MAINTENANCE'
+          : u.status;
       return {
         ...u,
         name: live.uavName || u.name,
@@ -94,11 +113,21 @@ export default function DeviceManagement() {
         battery: Math.round(live.batteryPercent),
         signal: Math.round(live.signalStrength),
         status: mappedStatus,
-        location: live.zoneName,
+        location: live.zoneName || u.location,
         lastSeen: live.lastTelemetryAt || u.lastSeen,
       };
     });
   }, [rawUavs, monitorSessions]);
+
+  const gateways = useMemo<Gateway[]>(() => {
+    return rawGateways.map((gw) => {
+      if (gw.zoneId && sensors.length > 0 && gw.connectedSensors === 0) {
+        const count = sensors.filter((s) => s.zoneId === gw.zoneId).length;
+        return { ...gw, connectedSensors: count };
+      }
+      return gw;
+    });
+  }, [rawGateways, sensors]);
 
   const filteredUAVs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -113,6 +142,20 @@ export default function DeviceManagement() {
     });
   }, [uavs, searchQuery, statusFilter]);
 
+  const filteredGateways = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return gateways.filter((g) => {
+      const matchesSearch =
+        !q ||
+        g.name.toLowerCase().includes(q) ||
+        g.id.toLowerCase().includes(q) ||
+        g.ipAddress.toLowerCase().includes(q) ||
+        (g.zoneName ?? '').toLowerCase().includes(q);
+      const matchesStatus = statusFilter === 'ALL' || g.status === statusFilter;
+      return matchesSearch && matchesStatus;
+    });
+  }, [gateways, searchQuery, statusFilter]);
+
   // UAV Stats
   const uavActive = uavs.filter(u => u.status === 'ACTIVE').length;
   const uavIdle = uavs.filter(u => u.status === 'IDLE').length;
@@ -126,16 +169,33 @@ export default function DeviceManagement() {
   const totalConnectedSensors = gateways.reduce((sum, g) => sum + g.connectedSensors, 0);
 
   const handleDelete = async (id: string) => {
-    if (activeTab === 'uav') {
-      await dispatch(deleteUAV(id));
-    } else {
-      await dispatch(deleteGateway(id));
+    setDeleteError(null);
+    try {
+      if (activeTab === 'uav') {
+        await dispatch(deleteUAV(id)).unwrap();
+      } else {
+        await dispatch(deleteGateway(id)).unwrap();
+      }
+      setDeleteConfirm(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Không thể xóa thiết bị');
     }
-    setDeleteConfirm(null);
   };
 
   return (
     <div className="device-management">
+      {error && (
+        <div className="device-error-banner" role="alert">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <AlertCircle size={16} />
+            {error}
+          </span>
+          <button type="button" onClick={() => dispatch(clearError())} aria-label="Đóng thông báo lỗi">
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       {/* Tab Navigation */}
       <div className="device-tabs">
         <button
@@ -232,10 +292,16 @@ export default function DeviceManagement() {
             )}
           </select>
         </div>
-        <button className="btn-add-device" onClick={() => setShowAddModal(true)}>
-          <Plus size={16} />
-          Thêm {activeTab === 'uav' ? 'UAV' : 'Gateway'}
-        </button>
+        {canManageDevices ? (
+          <button className="btn-add-device" onClick={() => setShowAddModal(true)}>
+            <Plus size={16} />
+            Thêm {activeTab === 'uav' ? 'UAV' : 'Gateway'}
+          </button>
+        ) : (
+          <span className="device-readonly-pill" title="Chỉ Quản trị viên hoặc Người vận hành UAV mới được thêm/sửa/xóa thiết bị">
+            <Lock size={14} /> Chế độ chỉ xem
+          </span>
+        )}
       </div>
 
       {/* Data Table */}
@@ -321,13 +387,27 @@ export default function DeviceManagement() {
                             >
                               <Eye size={16} />
                             </button>
-                            <button
-                              className="action-btn danger"
-                              title="Xóa"
-                              onClick={() => setDeleteConfirm(uav.id)}
-                            >
-                              <Trash2 size={16} />
-                            </button>
+                            {canManageDevices && (
+                              <>
+                                <button
+                                  className="action-btn"
+                                  title="Chỉnh sửa UAV"
+                                  onClick={() => setEditingUAV(uav)}
+                                >
+                                  <Pencil size={16} />
+                                </button>
+                                <button
+                                  className="action-btn danger"
+                                  title="Xóa"
+                                  onClick={() => {
+                                    setDeleteError(null);
+                                    setDeleteConfirm(uav.id);
+                                  }}
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -386,13 +466,27 @@ export default function DeviceManagement() {
                           >
                             <Eye size={16} />
                           </button>
-                          <button
-                            className="action-btn danger"
-                            title="Xóa"
-                            onClick={() => setDeleteConfirm(gw.id)}
-                          >
-                            <Trash2 size={16} />
-                          </button>
+                          {canManageDevices && (
+                            <>
+                              <button
+                                className="action-btn"
+                                title="Chỉnh sửa Gateway"
+                                onClick={() => setEditingGateway(gw)}
+                              >
+                                <Pencil size={16} />
+                              </button>
+                              <button
+                                className="action-btn danger"
+                                title="Xóa"
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeleteConfirm(gw.id);
+                                }}
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -489,6 +583,10 @@ export default function DeviceManagement() {
                 <span className="detail-value firmware-tag">{selectedGateway.firmwareVersion}</span>
               </div>
               <div className="device-detail-item">
+                <span className="detail-label"><MapPin size={14} /> Khu vực (Zone)</span>
+                <span className="detail-value">{selectedGateway.zoneName || 'Chưa gán khu vực'}</span>
+              </div>
+              <div className="device-detail-item full-width">
                 <span className="detail-label"><Clock size={14} /> Ping gần nhất</span>
                 <span className="detail-value">{formatTimeAgo(selectedGateway.lastPing)}</span>
               </div>
@@ -508,12 +606,17 @@ export default function DeviceManagement() {
               <h3>Xác nhận xóa</h3>
               <button className="modal-close" onClick={() => setDeleteConfirm(null)}><X size={16} /></button>
             </div>
-            <p style={{ color: 'rgba(255,255,255,0.65)', margin: '0 0 8px', fontSize: '14px' }}>
-              Bạn có chắc muốn xóa thiết bị <strong style={{ color: '#f87171' }}>{deleteConfirm}</strong> khỏi hệ thống?
+            <p className="device-delete-msg">
+              Bạn có chắc muốn xóa thiết bị <strong style={{ color: '#dc2626' }}>{deleteConfirm}</strong> khỏi hệ thống?
             </p>
-            <p style={{ color: 'rgba(255,255,255,0.4)', margin: 0, fontSize: '13px' }}>
+            <p className="device-delete-sub">
               Hành động này không thể hoàn tác.
             </p>
+            {deleteError && (
+              <div className="device-error-banner" style={{ marginTop: 12, marginBottom: 0 }}>
+                <span>{deleteError}</span>
+              </div>
+            )}
             <div className="modal-actions">
               <button className="btn-cancel" onClick={() => setDeleteConfirm(null)}>Hủy</button>
               <button
@@ -528,64 +631,177 @@ export default function DeviceManagement() {
         </div>
       )}
 
-      {/* Add Device Modal */}
+      {/* Add / Edit Device Modal */}
       {showAddModal && (
-        <AddDeviceModal
+        <DeviceFormModal
+          mode="add"
           type={activeTab}
+          zones={zones}
           onClose={() => setShowAddModal(false)}
-          onAdded={() => setShowAddModal(false)}
+          onSaved={() => setShowAddModal(false)}
+        />
+      )}
+      {editingUAV && (
+        <DeviceFormModal
+          mode="edit"
+          type="uav"
+          initialUav={editingUAV}
+          zones={zones}
+          onClose={() => setEditingUAV(null)}
+          onSaved={() => setEditingUAV(null)}
+        />
+      )}
+      {editingGateway && (
+        <DeviceFormModal
+          mode="edit"
+          type="gateway"
+          initialGateway={editingGateway}
+          zones={zones}
+          onClose={() => setEditingGateway(null)}
+          onSaved={() => setEditingGateway(null)}
         />
       )}
     </div>
   );
 }
 
-// ==================== Add Device Modal ====================
-function AddDeviceModal({ type, onClose, onAdded }: {
+// ==================== Add / Edit Device Modal ====================
+function DeviceFormModal({
+  mode,
+  type,
+  initialUav,
+  initialGateway,
+  zones,
+  onClose,
+  onSaved,
+}: {
+  mode: 'add' | 'edit';
   type: DeviceTab;
+  initialUav?: UAV;
+  initialGateway?: Gateway;
+  zones: Zone[];
   onClose: () => void;
-  onAdded: () => void;
+  onSaved: () => void;
 }) {
   const dispatch = useDispatch<AppDispatch>();
-  const [formData, setFormData] = useState<Record<string, string>>({});
+  const [formData, setFormData] = useState<Record<string, string>>((): Record<string, string> => {
+    if (mode === 'edit' && type === 'uav' && initialUav) {
+      return {
+        code: initialUav.id,
+        name: initialUav.name,
+        model: initialUav.model,
+        battery: String(initialUav.battery),
+        status: initialUav.status,
+      };
+    }
+    if (mode === 'edit' && type === 'gateway' && initialGateway) {
+      return {
+        code: initialGateway.id,
+        name: initialGateway.name,
+        ipAddress: initialGateway.ipAddress === '—' ? '' : initialGateway.ipAddress,
+        firmwareVersion: initialGateway.firmwareVersion === '—' ? '' : initialGateway.firmwareVersion,
+        status: initialGateway.status,
+        zoneId: initialGateway.zoneId ? String(initialGateway.zoneId) : '',
+      };
+    }
+    return {
+      status: type === 'uav' ? 'IDLE' : 'ONLINE',
+      battery: '100',
+    };
+  });
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
+    setFormError(null);
     try {
       if (type === 'uav') {
-        await dispatch(createUAV({
-          name: formData.name || '',
-          model: formData.model || 'DJI Agras T30',
-          battery: parseInt(formData.battery || '100', 10),
-          signal: parseInt(formData.signal || '95', 10),
-          status: (formData.status as UAVStatus) || 'IDLE',
-          location: formData.location || 'Khu A - Zone 1',
-        }));
+        const parsedBattery = Math.max(0, Math.min(100, Number(formData.battery || '100') || 0));
+        if (mode === 'add') {
+          await dispatch(createUAV({
+            id: formData.code?.trim() || undefined,
+            name: formData.name.trim(),
+            model: formData.model?.trim() || 'DJI Agras T30',
+            battery: parsedBattery,
+            signal: formData.status === 'OFFLINE' ? 0 : 95,
+            status: (formData.status as UAVStatus) || 'IDLE',
+            location: 'Trang trại Đà Lạt',
+          })).unwrap();
+        } else if (initialUav) {
+          await dispatch(updateUAV({
+            id: initialUav.id,
+            data: {
+              name: formData.name.trim(),
+              model: formData.model?.trim() || initialUav.model,
+              battery: parsedBattery,
+              status: (formData.status as UAVStatus) || initialUav.status,
+            },
+          })).unwrap();
+        }
       } else {
-        await dispatch(createGateway({
-          name: formData.name || '',
-          ipAddress: formData.ipAddress || '',
-          status: (formData.status as GatewayStatus) || 'ONLINE',
-          connectedSensors: parseInt(formData.connectedSensors || '0', 10),
-          firmwareVersion: formData.firmwareVersion || 'v2.4.1',
-        }));
+        const selectedZoneId = formData.zoneId ? Number(formData.zoneId) : undefined;
+        const selectedZone = zones.find((z) => z.id === selectedZoneId);
+        if (mode === 'add') {
+          await dispatch(createGateway({
+            id: formData.code?.trim() || undefined,
+            name: formData.name.trim(),
+            ipAddress: formData.ipAddress.trim(),
+            status: (formData.status as GatewayStatus) || 'ONLINE',
+            connectedSensors: 0,
+            firmwareVersion: formData.firmwareVersion?.trim() || 'v2.4.1',
+            zoneId: selectedZoneId,
+            zoneName: selectedZone?.name,
+          })).unwrap();
+        } else if (initialGateway) {
+          await dispatch(updateGateway({
+            id: initialGateway.id,
+            data: {
+              name: formData.name.trim(),
+              ipAddress: formData.ipAddress.trim(),
+              status: (formData.status as GatewayStatus) || initialGateway.status,
+              firmwareVersion: formData.firmwareVersion?.trim() || 'v2.4.1',
+              zoneId: selectedZoneId,
+              zoneName: selectedZone?.name,
+            },
+          })).unwrap();
+        }
       }
-      onAdded();
+      onSaved();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Thao tác thất bại, vui lòng kiểm tra lại');
     } finally {
       setSubmitting(false);
     }
   };
 
+  const titlePrefix = mode === 'add' ? 'Thêm' : 'Cập nhật';
+
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-content" onClick={e => e.stopPropagation()}>
         <div className="modal-header">
-          <h3>Thêm {type === 'uav' ? 'UAV' : 'Gateway'} mới</h3>
+          <h3>{titlePrefix} {type === 'uav' ? 'UAV' : 'Gateway'}</h3>
           <button className="modal-close" onClick={onClose}><X size={16} /></button>
         </div>
         <form onSubmit={handleSubmit}>
+          {formError && (
+            <div className="device-error-banner" role="alert">
+              <span>{formError}</span>
+            </div>
+          )}
+          <div className="form-group">
+            <label>Mã {type === 'uav' ? 'UAV' : 'Gateway'} {mode === 'add' ? '(tùy chọn)' : ''}</label>
+            <input
+              type="text"
+              readOnly={mode === 'edit'}
+              disabled={mode === 'edit'}
+              placeholder={type === 'uav' ? 'VD: UAV-DELTA-04 (để trống tự sinh)' : 'VD: GW-02 (để trống tự sinh)'}
+              value={formData.code || ''}
+              onChange={e => setFormData({ ...formData, code: e.target.value })}
+            />
+          </div>
           <div className="form-group">
             <label>Tên thiết bị *</label>
             <input
@@ -608,16 +824,17 @@ function AddDeviceModal({ type, onClose, onAdded }: {
                 />
               </div>
               <div className="form-group">
-                <label>Vị trí hiện tại</label>
+                <label>Dung lượng Pin (%)</label>
                 <input
-                  type="text"
-                  placeholder="VD: Khu A - Zone 1"
-                  value={formData.location || ''}
-                  onChange={e => setFormData({ ...formData, location: e.target.value })}
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={formData.battery ?? '100'}
+                  onChange={e => setFormData({ ...formData, battery: e.target.value })}
                 />
               </div>
               <div className="form-group">
-                <label>Trạng thái ban đầu</label>
+                <label>Trạng thái</label>
                 <select
                   value={formData.status || 'IDLE'}
                   onChange={e => setFormData({ ...formData, status: e.target.value })}
@@ -625,6 +842,7 @@ function AddDeviceModal({ type, onClose, onAdded }: {
                   <option value="IDLE">Chờ lệnh</option>
                   <option value="ACTIVE">Đang hoạt động</option>
                   <option value="MAINTENANCE">Bảo trì</option>
+                  <option value="OFFLINE">Mất kết nối</option>
                 </select>
               </div>
             </>
@@ -650,6 +868,20 @@ function AddDeviceModal({ type, onClose, onAdded }: {
                 />
               </div>
               <div className="form-group">
+                <label>Khu vực phụ trách (Zone)</label>
+                <select
+                  value={formData.zoneId || ''}
+                  onChange={e => setFormData({ ...formData, zoneId: e.target.value })}
+                >
+                  <option value="">-- Chưa gán khu vực --</option>
+                  {zones.map((z) => (
+                    <option key={z.id} value={String(z.id)}>
+                      {z.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
                 <label>Trạng thái</label>
                 <select
                   value={formData.status || 'ONLINE'}
@@ -657,6 +889,7 @@ function AddDeviceModal({ type, onClose, onAdded }: {
                 >
                   <option value="ONLINE">Trực tuyến</option>
                   <option value="OFFLINE">Ngoại tuyến</option>
+                  <option value="ERROR">Lỗi</option>
                 </select>
               </div>
             </>
@@ -664,7 +897,8 @@ function AddDeviceModal({ type, onClose, onAdded }: {
           <div className="modal-actions">
             <button type="button" className="btn-cancel" onClick={onClose}>Hủy</button>
             <button type="submit" className="btn-submit" disabled={submitting}>
-              <Plus size={16} /> {submitting ? 'Đang thêm...' : 'Thêm thiết bị'}
+              {mode === 'add' ? <Plus size={16} /> : <Pencil size={16} />}{' '}
+              {submitting ? 'Đang lưu...' : mode === 'add' ? 'Thêm thiết bị' : 'Lưu thay đổi'}
             </button>
           </div>
         </form>

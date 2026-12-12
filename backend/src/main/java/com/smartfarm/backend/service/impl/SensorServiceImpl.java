@@ -85,6 +85,7 @@ public class SensorServiceImpl implements SensorService {
         if (request.getSensorType() != null) sensor.setSensorType(request.getSensorType());
         if (request.getLatitude() != null) sensor.setLatitude(request.getLatitude());
         if (request.getLongitude() != null) sensor.setLongitude(request.getLongitude());
+        if (request.getStatus() != null) sensor.setStatus(request.getStatus());
 
         if (request.getZoneId() != null && (sensor.getZone() == null || !request.getZoneId().equals(sensor.getZone().getId()))) {
             Zone newZone = zoneRepository.findById(request.getZoneId())

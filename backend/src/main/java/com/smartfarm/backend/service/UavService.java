@@ -91,6 +91,41 @@ public class UavService {
     }
 
     @Transactional
+    public Uav updateUav(String code, Uav updates) {
+        Uav uav = uavRepository.findByCode(code.trim().toUpperCase())
+                .orElseThrow(() -> new ResourceNotFoundException("Uav", "code", code));
+        if (updates != null) {
+            if (updates.getName() != null && !updates.getName().isBlank()) {
+                uav.setName(updates.getName().trim());
+            }
+            if (updates.getModel() != null && !updates.getModel().isBlank()) {
+                uav.setModel(updates.getModel().trim());
+            }
+            if (updates.getStatus() != null && !updates.getStatus().isBlank()) {
+                String normalizedStatus = updates.getStatus().trim().toUpperCase();
+                uav.setStatus(normalizedStatus);
+                if ("OFFLINE".equals(normalizedStatus) || "MAINTENANCE".equals(normalizedStatus)) {
+                    uav.setIsConnected(false);
+                }
+            }
+            if (updates.getBatteryLevel() != null) {
+                double clamped = Math.max(0.0, Math.min(100.0, updates.getBatteryLevel()));
+                uav.setBatteryLevel(clamped);
+            }
+            if (updates.getIsConnected() != null) {
+                uav.setIsConnected(updates.getIsConnected());
+            }
+            if (updates.getLatitude() != null) {
+                uav.setLatitude(updates.getLatitude());
+            }
+            if (updates.getLongitude() != null) {
+                uav.setLongitude(updates.getLongitude());
+            }
+        }
+        return uavRepository.save(uav);
+    }
+
+    @Transactional
     public void deleteUavByCode(String code) {
         Uav uav = uavRepository.findByCode(code)
                 .orElseThrow(() -> new ResourceNotFoundException("Uav", "code", code));

@@ -17,6 +17,7 @@ import './RedAlertToastWidget.css';
 
 interface Props {
   onNavigateAlertsPage?: () => void;
+  canTestAlert?: boolean;
 }
 
 const TOAST_MUTE_STORAGE_KEY = 'uav_alert_toasts_muted';
@@ -29,7 +30,7 @@ const seenAlertIds = new Set<number>();
 const lastToastBySensor = new Map<string, number>();
 let hasSeededInitialAlerts = false;
 
-export default function RedAlertToastWidget({ onNavigateAlertsPage }: Props) {
+export default function RedAlertToastWidget({ onNavigateAlertsPage, canTestAlert = false }: Props) {
   const dispatch = useDispatch<AppDispatch>();
   const stats = useSelector(selectAlertSummaryStats);
   const alerts = useSelector(selectFilteredAlerts);
@@ -195,17 +196,19 @@ export default function RedAlertToastWidget({ onNavigateAlertsPage }: Props) {
             {isMuted ? 'Đang tắt Popup' : 'Tắt Popup'}
           </button>
 
-          <button
-            type="button"
-            className="btn-test-alert"
-            onClick={() => {
-              forceShowTestRef.current = true;
-              dispatch(triggerExtremeTelemetryBurst());
-            }}
-          >
-            <Flame size={15} />
-            Test Cảnh báo Đỏ (60°C)
-          </button>
+          {canTestAlert && (
+            <button
+              type="button"
+              className="btn-test-alert"
+              onClick={() => {
+                forceShowTestRef.current = true;
+                dispatch(triggerExtremeTelemetryBurst());
+              }}
+            >
+              <Flame size={15} />
+              Test Cảnh báo Đỏ (60°C)
+            </button>
+          )}
 
           {onNavigateAlertsPage && (
             <button

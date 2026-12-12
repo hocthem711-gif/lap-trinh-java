@@ -42,15 +42,29 @@ export const fetchGateways = createAsyncThunk('device/fetchGateways', async () =
 
 export const createUAV = createAsyncThunk(
   'device/createUAV',
-  async (uav: Omit<UAV, 'id' | 'lastSeen'>) => {
+  async (uav: Omit<UAV, 'id' | 'lastSeen'> & { id?: string }) => {
     return await uavApi.create(uav);
+  }
+);
+
+export const updateUAV = createAsyncThunk(
+  'device/updateUAV',
+  async ({ id, data }: { id: string; data: Partial<Omit<UAV, 'id' | 'lastSeen'>> }) => {
+    return await uavApi.update(id, data);
   }
 );
 
 export const createGateway = createAsyncThunk(
   'device/createGateway',
-  async (gw: Omit<Gateway, 'id' | 'lastPing'>) => {
+  async (gw: Omit<Gateway, 'id' | 'lastPing'> & { id?: string }) => {
     return await gatewayApi.create(gw);
+  }
+);
+
+export const updateGateway = createAsyncThunk(
+  'device/updateGateway',
+  async ({ id, data }: { id: string; data: Partial<Omit<Gateway, 'id' | 'lastPing'>> }) => {
+    return await gatewayApi.update(id, data);
   }
 );
 
@@ -95,21 +109,61 @@ const deviceSlice = createSlice({
       .addCase(fetchGateways.fulfilled, (state, action) => { state.loading = false; state.gateways = action.payload; })
       .addCase(fetchGateways.rejected, (state, action) => { state.loading = false; state.error = action.error.message || 'Lỗi tải danh sách Gateway'; });
     // Create UAV
-    builder.addCase(createUAV.fulfilled, (state, action) => {
-      state.uavs.push(action.payload);
-    });
+    builder
+      .addCase(createUAV.fulfilled, (state, action) => {
+        state.error = null;
+        state.uavs.push(action.payload);
+      })
+      .addCase(createUAV.rejected, (state, action) => {
+        state.error = action.error.message || 'Không thể thêm UAV mới';
+      });
+    // Update UAV
+    builder
+      .addCase(updateUAV.fulfilled, (state, action) => {
+        state.error = null;
+        const idx = state.uavs.findIndex((u) => u.id === action.payload.id);
+        if (idx !== -1) state.uavs[idx] = action.payload;
+      })
+      .addCase(updateUAV.rejected, (state, action) => {
+        state.error = action.error.message || 'Không thể cập nhật UAV';
+      });
     // Create Gateway
-    builder.addCase(createGateway.fulfilled, (state, action) => {
-      state.gateways.push(action.payload);
-    });
+    builder
+      .addCase(createGateway.fulfilled, (state, action) => {
+        state.error = null;
+        state.gateways.push(action.payload);
+      })
+      .addCase(createGateway.rejected, (state, action) => {
+        state.error = action.error.message || 'Không thể thêm Gateway mới';
+      });
+    // Update Gateway
+    builder
+      .addCase(updateGateway.fulfilled, (state, action) => {
+        state.error = null;
+        const idx = state.gateways.findIndex((g) => g.id === action.payload.id);
+        if (idx !== -1) state.gateways[idx] = action.payload;
+      })
+      .addCase(updateGateway.rejected, (state, action) => {
+        state.error = action.error.message || 'Không thể cập nhật Gateway';
+      });
     // Delete UAV
-    builder.addCase(deleteUAV.fulfilled, (state, action) => {
-      state.uavs = state.uavs.filter(u => u.id !== action.payload);
-    });
+    builder
+      .addCase(deleteUAV.fulfilled, (state, action) => {
+        state.error = null;
+        state.uavs = state.uavs.filter(u => u.id !== action.payload);
+      })
+      .addCase(deleteUAV.rejected, (state, action) => {
+        state.error = action.error.message || 'Không thể xóa UAV';
+      });
     // Delete Gateway
-    builder.addCase(deleteGateway.fulfilled, (state, action) => {
-      state.gateways = state.gateways.filter(g => g.id !== action.payload);
-    });
+    builder
+      .addCase(deleteGateway.fulfilled, (state, action) => {
+        state.error = null;
+        state.gateways = state.gateways.filter(g => g.id !== action.payload);
+      })
+      .addCase(deleteGateway.rejected, (state, action) => {
+        state.error = action.error.message || 'Không thể xóa Gateway';
+      });
   },
 });
 

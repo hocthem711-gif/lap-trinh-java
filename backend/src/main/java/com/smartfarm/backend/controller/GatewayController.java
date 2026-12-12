@@ -46,6 +46,15 @@ public class GatewayController {
                 .body(ApiResponse.success("Khai báo Gateway thành công", saved));
     }
 
+    @PutMapping("/{code}")
+    @Operation(summary = "Cập nhật thông tin trạm Gateway (F13)")
+    public ResponseEntity<ApiResponse<Gateway>> updateGateway(
+            @PathVariable String code,
+            @RequestBody Gateway gateway) {
+        Gateway updated = gatewayService.updateGateway(code, gateway);
+        return ResponseEntity.ok(ApiResponse.success("Cập nhật Gateway thành công", updated));
+    }
+
     @DeleteMapping("/{code}")
     @Operation(summary = "Xóa trạm Gateway theo mã code (khớp api.ts)")
     public ResponseEntity<ApiResponse<String>> deleteGateway(@PathVariable String code) {

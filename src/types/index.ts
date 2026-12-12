@@ -14,6 +14,7 @@ export interface UAV {
   battery: number;
   signal: number;
   status: UAVStatus;
+  isConnected?: boolean;
   location: string;
   lastSeen: string;
 }
@@ -28,6 +29,8 @@ export interface Gateway {
   status: GatewayStatus;
   connectedSensors: number;
   firmwareVersion: string;
+  zoneId?: number;
+  zoneName?: string;
   lastPing: string;
 }
 
@@ -38,11 +41,14 @@ export type SensorStatus = 'ACTIVE' | 'INACTIVE' | 'ERROR' | 'MAINTENANCE';
 export interface SensorNode {
   id: number;
   sensorCode: string;
+  name?: string;
   sensorType: SensorType;
   status: SensorStatus;
   installedAt: string;
   zoneId: number;
   zoneName: string;
+  latitude?: number;
+  longitude?: number;
 }
 
 // ==================== Farm & Zone (from Backend API) ====================
@@ -65,6 +71,10 @@ export interface Zone {
   farmId: number;
   farmName: string;
   totalSensors: number;
+  minLat?: number;
+  maxLat?: number;
+  minLng?: number;
+  maxLng?: number;
   createdAt: string;
   updatedAt: string;
 }

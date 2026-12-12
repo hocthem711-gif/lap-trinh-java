@@ -26,14 +26,61 @@
   border-color: #cbd5e1;
 }
 
+.selector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .selector-card label {
   display: block;
   font-size: 13px;
   font-weight: 600;
   color: #475569;
-  margin-bottom: 10px;
+  margin-bottom: 0;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.selector-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-mini-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: 'Inter', sans-serif;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-mini-action:hover:not(:disabled) {
+  background: #eef2ff;
+  border-color: #6366f1;
+  color: #4f46e5;
+}
+
+.btn-mini-action.danger:hover:not(:disabled) {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+.btn-mini-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .selector-card select {
@@ -330,6 +377,46 @@
 .no-zone-selected p {
   font-size: 14px;
   margin: 0;
+}
+
+/* ===== Sensor Table Actions ===== */
+.sensor-actions-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.btn-edit-sensor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  border-radius: 6px;
+  background: transparent;
+  color: #4f46e5;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: 'Inter', sans-serif;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-edit-sensor:hover {
+  background: #eef2ff;
+  border-color: rgba(99, 102, 241, 0.45);
+  color: #4338ca;
+}
+
+.sensor-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.sensor-modal-grid .full-width {
+  grid-column: 1 / -1;
 }
 
 /* ===== Remove Sensor Button ===== */

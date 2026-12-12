@@ -471,6 +471,11 @@ button {
   white-space: nowrap;
 }
 
+.date-label.offline {
+  background: #fef2f2;
+  color: #dc2626;
+}
+
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -692,6 +697,11 @@ button {
 .connection-symbol.orange {
   color: #d58a28;
   background: #fff4e3;
+}
+
+.connection-symbol.green {
+  color: #149768;
+  background: #e9f9f1;
 }
 
 .connection-text {

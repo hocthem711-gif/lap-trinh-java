@@ -197,39 +197,45 @@ public class DataInitializer implements CommandLineRunner {
             }
         }
 
-        // 7. Đăng ký 4 nút cảm biến trải dài nhau cho mỗi khu (3 khu x 4 cảm biến = 12 cảm biến, mặc định INACTIVE)
+        // 7. Đăng ký 5 nút cảm biến trải dài nhau cho mỗi khu (3 khu x 5 cảm biến = 15 cảm biến, mặc định INACTIVE)
         if (!zones.isEmpty()) {
             Zone z1 = zones.get(0);
             Zone z2 = zones.size() > 1 ? zones.get(1) : z1;
             Zone z3 = zones.size() > 2 ? zones.get(2) : z1;
 
-            // Dọn dẹp các node pH dư thừa trước đây bị trùng tọa độ với trạm 003-SOIL để giữ đúng 12 trạm (4 trạm/khu)
-            List<String> deprecatedCodes = Arrays.asList("DEV-Z1-003-PH", "DEV-Z2-003-PH", "DEV-Z3-003-PH");
+            // Dọn dẹp các node pH cũ bị trùng mã slot 003 và các node WATER cũ
+            List<String> deprecatedCodes = Arrays.asList(
+                    "DEV-Z1-003-PH", "DEV-Z2-003-PH", "DEV-Z3-003-PH",
+                    "DEV-Z1-006-WATER", "DEV-Z2-006-WATER", "DEV-Z3-006-WATER"
+            );
             for (String deprecatedCode : deprecatedCodes) {
                 sensorRepository.findBySensorCode(deprecatedCode).ifPresent(sensor -> {
                     sensorDataRepository.deleteBySensorId(sensor.getId());
                     alertRepository.deleteBySensorId(sensor.getId());
                     sensorRepository.delete(sensor);
-                    log.info("Đã xóa cảm biến trùng tọa độ {}", deprecatedCode);
+                    log.info("Đã xóa cảm biến cũ {}", deprecatedCode);
                 });
             }
 
-            // Tự động bổ sung nếu thiếu bất kỳ trạm nào trong 12 trạm 3 miền
+            // Tự động bổ sung nếu thiếu bất kỳ trạm nào trong 15 trạm 3 miền (5 thông số / khu)
             List<Sensor> targetNodes = Arrays.asList(
                     buildOfflineSensor("DEV-Z1-001-TEMP",  "Trạm 1 Đà Lạt (Nhiệt độ)",   SensorType.TEMPERATURE,   z1, 11.938600, 108.465000),
                     buildOfflineSensor("DEV-Z1-002-HUM",   "Trạm 2 Đà Lạt (Độ ẩm KK)",   SensorType.HUMIDITY,      z1, 11.939100, 108.465800),
                     buildOfflineSensor("DEV-Z1-003-SOIL",  "Trạm 3 Đà Lạt (Độ ẩm đất)",  SensorType.SOIL_MOISTURE, z1, 11.939600, 108.466600),
                     buildOfflineSensor("DEV-Z1-004-LIGHT", "Trạm 4 Đà Lạt (Ánh sáng)",   SensorType.LIGHT,         z1, 11.940100, 108.467400),
+                    buildOfflineSensor("DEV-Z1-005-PH",    "Trạm 5 Đà Lạt (Độ pH)",      SensorType.PH,            z1, 11.940600, 108.468200),
 
                     buildOfflineSensor("DEV-Z2-001-TEMP",  "Trạm 1 Đồng Nai (Nhiệt độ)",  SensorType.TEMPERATURE,   z2, 10.933400, 107.232300),
                     buildOfflineSensor("DEV-Z2-002-HUM",   "Trạm 2 Đồng Nai (Độ ẩm KK)",  SensorType.HUMIDITY,      z2, 10.934800, 107.232300),
                     buildOfflineSensor("DEV-Z2-003-SOIL",  "Trạm 3 Đồng Nai (Độ ẩm đất)", SensorType.SOIL_MOISTURE, z2, 10.936200, 107.232300),
                     buildOfflineSensor("DEV-Z2-004-LIGHT", "Trạm 4 Đồng Nai (Ánh sáng)",  SensorType.LIGHT,         z2, 10.937600, 107.232300),
+                    buildOfflineSensor("DEV-Z2-005-PH",    "Trạm 5 Đồng Nai (Độ pH)",     SensorType.PH,            z2, 10.939000, 107.232300),
 
                     buildOfflineSensor("DEV-Z3-001-TEMP",  "Trạm 1 Sơn La (Nhiệt độ)",    SensorType.TEMPERATURE,   z3, 20.830000, 104.644100),
                     buildOfflineSensor("DEV-Z3-002-HUM",   "Trạm 2 Sơn La (Độ ẩm KK)",    SensorType.HUMIDITY,      z3, 20.829300, 104.644400),
                     buildOfflineSensor("DEV-Z3-003-SOIL",  "Trạm 3 Sơn La (Độ ẩm đất)",   SensorType.SOIL_MOISTURE, z3, 20.828600, 104.644700),
-                    buildOfflineSensor("DEV-Z3-004-LIGHT", "Trạm 4 Sơn La (Ánh sáng)",    SensorType.LIGHT,         z3, 20.827900, 104.645000)
+                    buildOfflineSensor("DEV-Z3-004-LIGHT", "Trạm 4 Sơn La (Ánh sáng)",    SensorType.LIGHT,         z3, 20.827900, 104.645000),
+                    buildOfflineSensor("DEV-Z3-005-PH",    "Trạm 5 Sơn La (Độ pH)",       SensorType.PH,            z3, 20.827200, 104.645300)
             );
 
             for (Sensor target : targetNodes) {
@@ -432,12 +438,32 @@ public class DataInitializer implements CommandLineRunner {
             return;
         }
         String[] statements = {
-                "DELETE FROM \"thresholds\" WHERE \"sensor_type\" IN ('WATER_LEVEL', 'CO2')",
-                "DELETE FROM \"sensor_data\" WHERE \"sensor_id\" IN (SELECT \"id\" FROM \"sensors\" WHERE \"sensor_type\" IN ('WATER_LEVEL', 'CO2'))",
-                "DELETE FROM \"alerts\" WHERE \"sensor_id\" IN (SELECT \"id\" FROM \"sensors\" WHERE \"sensor_type\" IN ('WATER_LEVEL', 'CO2'))",
-                "DELETE FROM \"sensors\" WHERE \"sensor_type\" IN ('WATER_LEVEL', 'CO2')"
+                "DELETE FROM \"thresholds\" WHERE \"sensor_type\" IN ('CO2', 'WATER_LEVEL')",
+                "DELETE FROM \"sensor_data\" WHERE \"sensor_id\" IN (SELECT \"id\" FROM \"sensors\" WHERE \"sensor_type\" IN ('CO2', 'WATER_LEVEL'))",
+                "DELETE FROM \"alerts\" WHERE \"sensor_id\" IN (SELECT \"id\" FROM \"sensors\" WHERE \"sensor_type\" IN ('CO2', 'WATER_LEVEL'))",
+                "DELETE FROM \"sensors\" WHERE \"sensor_type\" IN ('CO2', 'WATER_LEVEL')"
         };
         try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+            // Gỡ bỏ ràng buộc CHECK enum cũ trên cột sensor_type (nếu DB đã tạo từ phiên bản chưa có WATER_LEVEL)
+            try (var rs = st.executeQuery(
+                    "SELECT TABLE_NAME, CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS " +
+                    "WHERE CONSTRAINT_TYPE = 'CHECK' AND LOWER(TABLE_NAME) IN ('sensors', 'thresholds', 'alerts')")) {
+                List<String> dropSqls = new ArrayList<>();
+                while (rs.next()) {
+                    String tbl = rs.getString(1);
+                    String con = rs.getString(2);
+                    dropSqls.add("ALTER TABLE \"" + tbl + "\" DROP CONSTRAINT IF EXISTS \"" + con + "\"");
+                }
+                for (String dropSql : dropSqls) {
+                    try {
+                        st.execute(dropSql);
+                    } catch (Exception ignored) {
+                        // Bỏ qua nếu hệ quản trị CSDL không hỗ trợ cú pháp này
+                    }
+                }
+            } catch (Exception ignored) {
+                // Bỏ qua nếu không truy vấn được INFORMATION_SCHEMA
+            }
             for (String sql : statements) {
                 try {
                     st.executeUpdate(sql);
@@ -473,6 +499,7 @@ public class DataInitializer implements CommandLineRunner {
         if (code.contains("-002") || code.endsWith("-HUM")) slot = 1;
         else if (code.contains("-003") || code.endsWith("-SOIL")) slot = 2;
         else if (code.contains("-004") || code.endsWith("-LIGHT")) slot = 3;
+        else if (code.contains("-005") || code.endsWith("-PH")) slot = 4;
 
         if (code.startsWith("DEV-Z1-")) {
             return new double[]{

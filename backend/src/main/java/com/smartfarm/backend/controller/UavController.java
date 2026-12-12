@@ -40,6 +40,15 @@ public class UavController {
                 .body(ApiResponse.success("Thêm mới UAV thành công", saved));
     }
 
+    @PutMapping("/uavs/{code}")
+    @Operation(summary = "Cập nhật thông tin thiết bị UAV (F13)")
+    public ResponseEntity<ApiResponse<Uav>> updateUav(
+            @PathVariable String code,
+            @RequestBody Uav uav) {
+        Uav updated = uavService.updateUav(code, uav);
+        return ResponseEntity.ok(ApiResponse.success("Cập nhật UAV thành công", updated));
+    }
+
     @DeleteMapping("/uavs/{code}")
     @Operation(summary = "Xóa UAV theo mã code")
     public ResponseEntity<ApiResponse<String>> deleteUav(@PathVariable String code) {

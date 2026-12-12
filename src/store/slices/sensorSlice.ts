@@ -1,6 +1,6 @@
 import { createSlice, createAsyncThunk, createSelector } from '@reduxjs/toolkit';
 import type { PayloadAction } from '@reduxjs/toolkit';
-import type { SensorNode, SensorType } from '../../types';
+import type { SensorNode, SensorStatus, SensorType } from '../../types';
 import { sensorApi } from '../../services/api';
 
 /**
@@ -57,6 +57,28 @@ export const addSensor = createAsyncThunk(
   }
 );
 
+export const updateSensor = createAsyncThunk(
+  'sensor/update',
+  async ({
+    id,
+    data,
+  }: {
+    id: number;
+    data: {
+      sensorCode: string;
+      name?: string;
+      sensorType: SensorType;
+      zoneId: number;
+      zoneName?: string;
+      status?: SensorStatus;
+      latitude?: number;
+      longitude?: number;
+    };
+  }) => {
+    return await sensorApi.update(id, data);
+  }
+);
+
 export const removeSensor = createAsyncThunk('sensor/remove', async (id: number) => {
   await sensorApi.delete(id);
   return id;
@@ -89,12 +111,31 @@ const sensorSlice = createSlice({
       .addCase(fetchSensorsByZone.pending, (state) => { state.loading = true; })
       .addCase(fetchSensorsByZone.fulfilled, (state, action) => { state.loading = false; state.sensors = action.payload; })
       .addCase(fetchSensorsByZone.rejected, (state, action) => { state.loading = false; state.error = action.error.message || 'Lỗi tải cảm biến theo Zone'; });
-    builder.addCase(addSensor.fulfilled, (state, action) => {
-      state.sensors.push(action.payload);
-    });
-    builder.addCase(removeSensor.fulfilled, (state, action) => {
-      state.sensors = state.sensors.filter(s => s.id !== action.payload);
-    });
+    builder
+      .addCase(addSensor.fulfilled, (state, action) => {
+        state.error = null;
+        state.sensors.push(action.payload);
+      })
+      .addCase(addSensor.rejected, (state, action) => {
+        state.error = action.error.message || 'Không thể thêm cảm biến';
+      });
+    builder
+      .addCase(updateSensor.fulfilled, (state, action) => {
+        state.error = null;
+        const idx = state.sensors.findIndex((s) => s.id === action.payload.id);
+        if (idx !== -1) state.sensors[idx] = action.payload;
+      })
+      .addCase(updateSensor.rejected, (state, action) => {
+        state.error = action.error.message || 'Không thể cập nhật cảm biến';
+      });
+    builder
+      .addCase(removeSensor.fulfilled, (state, action) => {
+        state.error = null;
+        state.sensors = state.sensors.filter(s => s.id !== action.payload);
+      })
+      .addCase(removeSensor.rejected, (state, action) => {
+        state.error = action.error.message || 'Không thể xóa cảm biến';
+      });
   },
 });
 
@@ -108,11 +149,7 @@ export const selectFilteredSensors = createSelector(
   ({ sensors, selectedZoneId, typeFilter }) =>
     sensors.filter(s => {
       const matchesZone = !selectedZoneId || s.zoneId === selectedZoneId;
-      const isMultiSensorStation = /^DEV-Z\d+-\d+/i.test(s.sensorCode);
-      const matchesType =
-        typeFilter === 'ALL' ||
-        s.sensorType === typeFilter ||
-        (typeFilter === 'PH' && isMultiSensorStation);
+      const matchesType = typeFilter === 'ALL' || s.sensorType === typeFilter;
       return matchesZone && matchesType;
     }),
 );

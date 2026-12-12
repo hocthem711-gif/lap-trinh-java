@@ -216,6 +216,26 @@ export const farmApi = {
     }
     return undefined;
   },
+
+  create: async (data: { name: string; location?: string; areaSquareMeters?: number }): Promise<Farm> => {
+    const result = await apiRequest<Farm>('/farms', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    return result.data;
+  },
+
+  update: async (id: number, data: { name: string; location?: string; areaSquareMeters?: number }): Promise<Farm> => {
+    const result = await apiRequest<Farm>(`/farms/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+    return result.data;
+  },
+
+  delete: async (id: number): Promise<void> => {
+    await apiRequest(`/farms/${id}`, { method: 'DELETE' });
+  },
 };
 
 // ==================== Zone API (Backend Real) ====================
@@ -252,6 +272,26 @@ export const zoneApi = {
       // Ignore
     }
     return undefined;
+  },
+
+  create: async (data: { name: string; cropType?: string; farmId: number }): Promise<Zone> => {
+    const result = await apiRequest<Zone>('/zones', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    return result.data;
+  },
+
+  update: async (id: number, data: { name: string; cropType?: string; farmId: number }): Promise<Zone> => {
+    const result = await apiRequest<Zone>(`/zones/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+    return result.data;
+  },
+
+  delete: async (id: number): Promise<void> => {
+    await apiRequest(`/zones/${id}`, { method: 'DELETE' });
   },
 };
 
@@ -310,16 +350,18 @@ function normalizeUav(raw: BackendUavRaw, fallback?: Partial<UAV>): UAV {
   const matchedDefault = MOCK_UAVS.find((m) => m.id === code);
   const effectiveFallback = fallback ?? matchedDefault;
   const status = normalizeUavStatus(raw.status ?? effectiveFallback?.status);
+  const isOffline = raw.isConnected === false || status === 'OFFLINE';
   const battery =
     typeof raw.battery === 'number'
       ? raw.battery
       : typeof raw.batteryLevel === 'number'
         ? Math.round(raw.batteryLevel)
         : (effectiveFallback?.battery ?? (status === 'OFFLINE' ? 0 : 85));
-  const signal =
-    typeof raw.signal === 'number'
+  const signal = isOffline
+    ? 0
+    : typeof raw.signal === 'number'
       ? raw.signal
-      : (effectiveFallback?.signal ?? (raw.isConnected === false || status === 'OFFLINE' ? 0 : 90));
+      : (effectiveFallback?.signal ?? 90);
   const location =
     raw.location ||
     effectiveFallback?.location ||
@@ -334,6 +376,7 @@ function normalizeUav(raw: BackendUavRaw, fallback?: Partial<UAV>): UAV {
     battery: Math.max(0, Math.min(100, battery)),
     signal: Math.max(0, Math.min(100, signal)),
     status,
+    isConnected: raw.isConnected,
     location,
     lastSeen: raw.lastSeen || raw.lastSeenAt || effectiveFallback?.lastSeen || new Date().toISOString(),
   };
@@ -348,6 +391,9 @@ export const uavApi = {
           .map((item) => {
             if (item.isConnected === false && (!item.status || item.status === 'IDLE')) {
               return normalizeUav({ ...item, status: 'OFFLINE', signal: 0 });
+            }
+            if (item.isConnected === false) {
+              return normalizeUav({ ...item, signal: 0 });
             }
             return normalizeUav(item);
           })
@@ -372,8 +418,10 @@ export const uavApi = {
     return list.find(u => u.id === id);
   },
 
-  create: async (data: Omit<UAV, 'id' | 'lastSeen'>): Promise<UAV> => {
-    const generatedCode = `UAV-${String(nextUavSeq++).padStart(3, '0')}`;
+  create: async (data: Omit<UAV, 'id' | 'lastSeen'> & { id?: string }): Promise<UAV> => {
+    const generatedCode = data.id?.trim()
+      ? data.id.trim().toUpperCase()
+      : `UAV-${String(nextUavSeq++).padStart(3, '0')}`;
     const deletedCodes = getDeletedUavCodes();
     if (deletedCodes.has(generatedCode)) {
       deletedCodes.delete(generatedCode);
@@ -401,8 +449,11 @@ export const uavApi = {
         }
         return normalized;
       }
-    } catch {
-      // Fallback thêm vào Mock store
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        throw err;
+      }
+      // Fallback thêm vào Mock store chỉ khi mất kết nối mạng hoàn toàn
     }
     const newUav: UAV = {
       ...data,
@@ -415,17 +466,57 @@ export const uavApi = {
     return newUav;
   },
 
+  update: async (id: string, data: Partial<Omit<UAV, 'id' | 'lastSeen'>>): Promise<UAV> => {
+    const code = id.trim().toUpperCase();
+    try {
+      const backendPayload = {
+        name: data.name,
+        model: data.model,
+        status: data.status,
+        batteryLevel: data.battery,
+        isConnected: data.status === 'ACTIVE' || data.status === 'IDLE',
+      };
+      const result = await apiRequest<BackendUavRaw>(`/uavs/${encodeURIComponent(code)}`, {
+        method: 'PUT',
+        body: JSON.stringify(backendPayload),
+      });
+      if (result.data) {
+        return normalizeUav(result.data, { ...data, id: code });
+      }
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        throw err;
+      }
+    }
+    const existing = MOCK_UAVS.find((u) => u.id === code);
+    const updated: UAV = {
+      id: code,
+      name: data.name ?? existing?.name ?? `UAV ${code}`,
+      model: data.model ?? existing?.model ?? 'DJI Matrice 300 RTK',
+      battery: data.battery ?? existing?.battery ?? 100,
+      signal: data.status === 'OFFLINE' ? 0 : (data.signal ?? existing?.signal ?? 90),
+      status: data.status ?? existing?.status ?? 'IDLE',
+      isConnected: data.status ? (data.status === 'ACTIVE' || data.status === 'IDLE') : existing?.isConnected,
+      location: data.location ?? existing?.location ?? 'Trang trại Đà Lạt',
+      lastSeen: new Date().toISOString(),
+    };
+    return updated;
+  },
+
   delete: async (id: string): Promise<void> => {
-    const deletedCodes = getDeletedUavCodes();
-    deletedCodes.add(id);
-    saveDeletedUavCodes(deletedCodes);
     try {
       await apiRequest(`/uavs/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       });
-    } catch {
-      // Fallback xóa trên Mock store
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        throw err;
+      }
+      // Fallback xóa trên Mock store chỉ khi mất kết nối mạng
     }
+    const deletedCodes = getDeletedUavCodes();
+    deletedCodes.add(id);
+    saveDeletedUavCodes(deletedCodes);
     const idx = MOCK_UAVS.findIndex(u => u.id === id);
     if (idx !== -1) MOCK_UAVS.splice(idx, 1);
   },
@@ -460,13 +551,15 @@ function normalizeGateway(raw: BackendGatewayRaw, fallback?: Partial<Gateway>): 
   return {
     id: code,
     name: raw.name || fallback?.name || (raw.zone?.name ? `Gateway ${raw.zone.name}` : `Gateway ${code}`),
-    ipAddress: raw.ipAddress || fallback?.ipAddress || '192.168.1.100',
+    ipAddress: raw.ipAddress || fallback?.ipAddress || '—',
     status,
     connectedSensors:
       typeof raw.connectedSensors === 'number'
         ? raw.connectedSensors
-        : (fallback?.connectedSensors ?? (status === 'ONLINE' ? 4 : 0)),
-    firmwareVersion: raw.firmwareVersion || fallback?.firmwareVersion || 'v2.1.0',
+        : (fallback?.connectedSensors ?? 0),
+    firmwareVersion: raw.firmwareVersion || fallback?.firmwareVersion || '—',
+    zoneId: raw.zone?.id ?? fallback?.zoneId,
+    zoneName: raw.zone?.name ?? fallback?.zoneName,
     lastPing: raw.lastPing || raw.updatedAt || fallback?.lastPing || new Date().toISOString(),
   };
 }
@@ -489,13 +582,18 @@ export const gatewayApi = {
     return list.find(g => g.id === id);
   },
 
-  create: async (data: Omit<Gateway, 'id' | 'lastPing'>): Promise<Gateway> => {
-    const generatedCode = `GW-${String(nextGwSeq++).padStart(3, '0')}`;
+  create: async (data: Omit<Gateway, 'id' | 'lastPing'> & { id?: string }): Promise<Gateway> => {
+    const generatedCode = data.id?.trim()
+      ? data.id.trim().toUpperCase()
+      : `GW-${String(nextGwSeq++).padStart(3, '0')}`;
     try {
       const backendPayload = {
         code: generatedCode,
+        name: data.name?.trim() || undefined,
         ipAddress: data.ipAddress,
+        firmwareVersion: data.firmwareVersion?.trim() || undefined,
         status: data.status === 'ONLINE' ? 'ACTIVE' : data.status,
+        zone: data.zoneId ? { id: data.zoneId } : null,
       };
       const result = await apiRequest<BackendGatewayRaw>('/gateways', {
         method: 'POST',
@@ -506,8 +604,11 @@ export const gatewayApi = {
         MOCK_GATEWAYS.push(normalized);
         return normalized;
       }
-    } catch {
-      // Fallback thêm vào Mock store
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        throw err;
+      }
+      // Fallback thêm vào Mock store chỉ khi mất kết nối mạng hoàn toàn
     }
     const newGw: Gateway = {
       ...data,
@@ -518,13 +619,63 @@ export const gatewayApi = {
     return newGw;
   },
 
+  update: async (id: string, data: Partial<Omit<Gateway, 'id' | 'lastPing'>>): Promise<Gateway> => {
+    const code = id.trim().toUpperCase();
+    const backendStatus = data.status === 'ONLINE' ? 'ACTIVE' : data.status;
+    try {
+      const backendPayload = {
+        name: data.name?.trim(),
+        ipAddress: data.ipAddress?.trim(),
+        firmwareVersion: data.firmwareVersion?.trim(),
+        status: backendStatus,
+        zone: data.zoneId ? { id: data.zoneId } : null,
+      };
+      const result = await apiRequest<BackendGatewayRaw>(`/gateways/${encodeURIComponent(code)}`, {
+        method: 'PUT',
+        body: JSON.stringify(backendPayload),
+      });
+      if (result.data) {
+        return normalizeGateway(result.data, { ...data, id: code });
+      }
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        const msg = err instanceof Error ? err.message : '';
+        if ((msg.includes('404') || msg.includes('405')) && backendStatus) {
+          const patchRes = await apiRequest<BackendGatewayRaw>(`/gateways/${encodeURIComponent(code)}/status`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status: backendStatus }),
+          });
+          if (patchRes.data) {
+            return normalizeGateway(patchRes.data, { ...data, id: code });
+          }
+        }
+        throw err;
+      }
+    }
+    const existing = MOCK_GATEWAYS.find((g) => g.id === code);
+    return {
+      id: code,
+      name: data.name ?? existing?.name ?? `Gateway ${code}`,
+      ipAddress: data.ipAddress ?? existing?.ipAddress ?? '—',
+      status: data.status ?? existing?.status ?? 'OFFLINE',
+      connectedSensors: data.connectedSensors ?? existing?.connectedSensors ?? 0,
+      firmwareVersion: data.firmwareVersion ?? existing?.firmwareVersion ?? '—',
+      zoneId: data.zoneId ?? existing?.zoneId,
+      zoneName: data.zoneName ?? existing?.zoneName,
+      lastPing: new Date().toISOString(),
+    };
+  },
+
   delete: async (id: string): Promise<void> => {
     try {
       await apiRequest(`/gateways/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       });
-    } catch {
-      // Fallback xóa trên Mock store
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        throw err;
+      }
+      // Fallback xóa trên Mock store chỉ khi mất kết nối mạng
     }
     const idx = MOCK_GATEWAYS.findIndex(g => g.id === id);
     if (idx !== -1) MOCK_GATEWAYS.splice(idx, 1);
@@ -539,11 +690,14 @@ function normalizeSensorNode(raw: Partial<SensorNode> & { id: number; sensorCode
   return {
     id: raw.id,
     sensorCode: raw.sensorCode,
+    name: raw.name,
     sensorType: raw.sensorType,
     status: raw.status || 'ACTIVE',
     installedAt: raw.installedAt || new Date().toISOString(),
     zoneId: raw.zoneId,
     zoneName: raw.zoneName || matchedZone?.name || `Zone #${raw.zoneId}`,
+    latitude: raw.latitude,
+    longitude: raw.longitude,
   };
 }
 
@@ -586,14 +740,15 @@ export const sensorApi = {
     latitude?: number;
     longitude?: number;
   }): Promise<SensorNode> => {
-    const isDaLatZone = data.zoneId <= 3;
+    const defaultLat = data.zoneId === 2 ? 10.9355 : data.zoneId === 3 ? 20.8290 : 11.9394;
+    const defaultLng = data.zoneId === 2 ? 107.2323 : data.zoneId === 3 ? 104.6445 : 108.4663;
     const backendPayload = {
       sensorCode: data.sensorCode.trim(),
       name: data.name?.trim() || `Cảm biến ${data.sensorCode.trim()}`,
       sensorType: data.sensorType,
       zoneId: data.zoneId,
-      latitude: data.latitude ?? (isDaLatZone ? 11.9418 : 10.8505),
-      longitude: data.longitude ?? (isDaLatZone ? 108.4596 : 106.7730),
+      latitude: data.latitude ?? defaultLat,
+      longitude: data.longitude ?? defaultLng,
     };
 
     try {
@@ -609,21 +764,59 @@ export const sensorApi = {
         MOCK_SENSORS.push(created);
         return created;
       }
-    } catch {
-      // Fallback lưu vào Mock store khi chạy độc lập Frontend
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        throw err;
+      }
+      // Fallback lưu vào Mock store chỉ khi mất kết nối mạng hoàn toàn
     }
 
     const newSensor: SensorNode = {
       id: nextSensorSeq++,
       sensorCode: data.sensorCode.trim(),
+      name: backendPayload.name,
       sensorType: data.sensorType,
       status: (data.status as SensorNode['status']) || 'ACTIVE',
       installedAt: new Date().toISOString(),
       zoneId: data.zoneId,
       zoneName: data.zoneName,
+      latitude: backendPayload.latitude,
+      longitude: backendPayload.longitude,
     };
     MOCK_SENSORS.push(newSensor);
     return newSensor;
+  },
+
+  update: async (
+    id: number,
+    data: {
+      sensorCode: string;
+      name?: string;
+      sensorType: SensorType;
+      zoneId: number;
+      zoneName?: string;
+      status?: SensorNode['status'];
+      latitude?: number;
+      longitude?: number;
+    },
+  ): Promise<SensorNode> => {
+    const backendPayload = {
+      sensorCode: data.sensorCode.trim(),
+      name: data.name?.trim() || `Cảm biến ${data.sensorCode.trim()}`,
+      sensorType: data.sensorType,
+      zoneId: data.zoneId,
+      status: data.status,
+      latitude: data.latitude,
+      longitude: data.longitude,
+    };
+    const result = await apiRequest<SensorNode>(`/sensors/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(backendPayload),
+    });
+    return normalizeSensorNode({
+      ...result.data,
+      zoneName: result.data.zoneName || data.zoneName,
+    });
   },
 
   delete: async (id: number): Promise<void> => {
@@ -631,8 +824,11 @@ export const sensorApi = {
       await apiRequest(`/sensors/${id}`, {
         method: 'DELETE',
       });
-    } catch {
-      // Fallback xóa trên Mock store
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        throw err;
+      }
+      // Fallback xóa trên Mock store chỉ khi mất kết nối mạng hoàn toàn
     }
     const idx = MOCK_SENSORS.findIndex(s => s.id === id);
     if (idx !== -1) MOCK_SENSORS.splice(idx, 1);
