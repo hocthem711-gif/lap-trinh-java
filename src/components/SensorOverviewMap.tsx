@@ -136,7 +136,6 @@ export default function SensorOverviewMap() {
   const flightSessions = useSelector(selectAllFlightSessions);
   const isStreaming = useSelector((state: RootState) => state.flightMonitor.isStreaming);
 
-  const [demoOffline, setDemoOffline] = useState(false);
   const [fitSignal, setFitSignal] = useState(0);
   const [liveTelemetry, setLiveTelemetry] = useState<Record<string, LiveUavTelemetryEvent>>({});
   const sensorsRef = useRef(sensors);

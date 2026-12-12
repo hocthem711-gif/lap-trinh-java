@@ -36,7 +36,6 @@ import {
   CloudUpload,
   Database,
   RefreshCw,
-  Zap,
   Eye,
   X,
   Copy,
@@ -76,7 +75,6 @@ import {
   resetSyncFilter,
   selectSyncSession,
   retrySyncSession,
-  simulateNewSyncSession,
   selectFilteredSyncSessions,
   selectSyncStats,
   selectSelectedSyncSession,
@@ -255,10 +253,17 @@ export default function ZoneComparisonSync() {
   const zoneCPacketAt = seriesC.stats.latestRecordedAt ?? snapshots[zoneCId]?.timestamps[metric] ?? null;
   const packetTimeGap = computePacketTimeGap(zoneAPacketAt, zoneBPacketAt);
 
-  const deltaAvg = roundTo(seriesA.stats.avg - seriesB.stats.avg, metricCfg.decimals);
-  const deltaMax = roundTo(seriesA.stats.max - seriesB.stats.max, metricCfg.decimals);
-  const deltaMin = roundTo(seriesA.stats.min - seriesB.stats.min, metricCfg.decimals);
-  const deltaPct = seriesB.stats.avg !== 0
+  const hasBothZoneData = seriesA.stats.count > 0 && seriesB.stats.count > 0;
+  const deltaAvg = hasBothZoneData
+    ? roundTo(seriesA.stats.avg - seriesB.stats.avg, metricCfg.decimals)
+    : 0;
+  const deltaMax = hasBothZoneData
+    ? roundTo(seriesA.stats.max - seriesB.stats.max, metricCfg.decimals)
+    : 0;
+  const deltaMin = hasBothZoneData
+    ? roundTo(seriesA.stats.min - seriesB.stats.min, metricCfg.decimals)
+    : 0;
+  const deltaPct = hasBothZoneData && seriesB.stats.avg !== 0
     ? roundTo(((seriesA.stats.avg - seriesB.stats.avg) / Math.abs(seriesB.stats.avg)) * 100, 1)
     : 0;
 
@@ -468,15 +473,6 @@ export default function ZoneComparisonSync() {
     setSimToast(message);
     if (simToastTimerRef.current) clearTimeout(simToastTimerRef.current);
     simToastTimerRef.current = setTimeout(() => setSimToast(null), durationMs);
-  };
-
-  // Xử lý giả lập phiên đồng bộ UAV mới
-  const handleSimulateNewSync = () => {
-    dispatch(simulateNewSyncSession({ totalRecords: 30 }));
-    showSimToast(
-      'Đã giả lập phiên đồng bộ UAV mới (30 bản ghi / 3 lô qua MQTT iot/ltj/sync/bulk)!',
-      4500,
-    );
   };
 
   // Xử lý đồng bộ lại phiên gián đoạn
@@ -818,24 +814,35 @@ export default function ZoneComparisonSync() {
                   <h4>{metricCfg.icon} {metricCfg.label}</h4>
                 </div>
                 <div className="card-main-val">
-                  <strong className={deltaAvg >= 0 ? 'pos' : 'neg'}>
-                    {formatSigned(deltaAvg)}
-                  </strong>
-                  <span>{metricCfg.unit} ({formatSigned(deltaPct, '%')})</span>
+                  {hasBothZoneData ? (
+                    <>
+                      <strong className={deltaAvg >= 0 ? 'pos' : 'neg'}>
+                        {formatSigned(deltaAvg)}
+                      </strong>
+                      <span>{metricCfg.unit} ({formatSigned(deltaPct, '%')})</span>
+                    </>
+                  ) : (
+                    <>
+                      <strong>—</strong>
+                      <span>{metricCfg.unit} (Chưa đủ 2 khu vực)</span>
+                    </>
+                  )}
                 </div>
                 <div className="card-sub-stats">
                   <div>
                     <span>Δ Đỉnh (Max)</span>
-                    <strong>{formatSigned(deltaMax, ` ${metricCfg.unit}`)}</strong>
+                    <strong>{hasBothZoneData ? formatSigned(deltaMax, ` ${metricCfg.unit}`) : '—'}</strong>
                   </div>
                   <div>
                     <span>Δ Đáy (Min)</span>
-                    <strong>{formatSigned(deltaMin, ` ${metricCfg.unit}`)}</strong>
+                    <strong>{hasBothZoneData ? formatSigned(deltaMin, ` ${metricCfg.unit}`) : '—'}</strong>
                   </div>
                   <div>
                     <span>Khu cao hơn</span>
                     <strong className="trend-label">
-                      {deltaAvg > 0 ? (
+                      {!hasBothZoneData ? (
+                        <><Minus size={13} /> Chưa đủ dữ liệu</>
+                      ) : deltaAvg > 0 ? (
                         <><TrendingUp size={13} /> Zone A</>
                       ) : deltaAvg < 0 ? (
                         <><TrendingDown size={13} /> Zone B</>
@@ -1163,21 +1170,12 @@ export default function ZoneComparisonSync() {
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="zcs-btn-reset"
+              className="zcs-btn-refresh"
               onClick={() => dispatch(loadUavSyncSessions())}
               title="Làm mới danh sách phiên đồng bộ từ Backend"
             >
               <RefreshCw size={15} />
               Làm mới
-            </button>
-            <button
-              type="button"
-              className="zcs-btn-simulate"
-              onClick={handleSimulateNewSync}
-              title="Mô phỏng UAV bay về trạm và đẩy 30 bản ghi từ SQLite lên MQTT"
-            >
-              <Zap size={16} />
-              Giả lập UAV Đồng bộ mới
             </button>
           </div>
         </div>

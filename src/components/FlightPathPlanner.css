@@ -87,8 +87,9 @@
 /* Map overlay toolbar */
 .map-toolbar {
   position: absolute;
-  top: 14px;
-  left: 14px;
+  top: 12px;
+  left: 58px;
+  right: 14px;
   z-index: 1000;
   display: flex;
   gap: 8px;
@@ -136,14 +137,23 @@
 }
 
 .map-toolbar button.danger-btn {
-  background: rgba(239, 68, 68, 0.15);
-  color: #f87171;
-  border: 1px solid rgba(239, 68, 68, 0.3);
+  background: rgba(153, 27, 27, 0.9);
+  color: #fee2e2;
+  border: 1px solid rgba(248, 113, 113, 0.45);
 }
 
-.map-toolbar button.danger-btn:hover {
-  background: rgba(239, 68, 68, 0.3);
-  color: #fca5a5;
+.map-toolbar button.danger-btn:hover:not(:disabled) {
+  background: rgba(185, 28, 28, 0.95);
+  color: #ffffff;
+}
+
+.map-toolbar button:disabled {
+  background: rgba(15, 23, 42, 0.65);
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.35);
+  opacity: 0.72;
+  cursor: not-allowed;
+  transform: none;
 }
 
 /* Geofence warning banner */
@@ -897,6 +907,13 @@
   cursor: pointer;
 }
 
+.config-select-wide {
+  flex: 1;
+  max-width: 195px;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
 .mission-control-btns {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1176,8 +1193,8 @@
 
 .map-mode-banner {
   position: absolute;
-  top: 60px;
-  left: 14px;
+  top: 62px;
+  left: 58px;
   right: 14px;
   z-index: 1000;
   display: flex;

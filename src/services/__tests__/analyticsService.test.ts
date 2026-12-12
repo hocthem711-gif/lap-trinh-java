@@ -12,6 +12,7 @@ import {
   createSeededRandom,
   evaluateZoneAnomaly,
   formatDuration,
+  normalizeUavSyncSessions,
   roundTo,
 } from '../analyticsService';
 import type { UavSyncSession } from '../../types/analytics';
@@ -183,5 +184,34 @@ describe('evaluateZoneAnomaly — phát hiện chênh lệch bất thường gi�
     ]);
     expect(res.isAnomaly).toBe(false);
     expect(res.spread).toBe(1.3);
+  });
+});
+
+describe('normalizeUavSyncSessions — lọc handshake rỗng & bản ghi xác nhận trùng', () => {
+  it('loại bỏ handshake rỗng và dòng xác nhận 0/N ngay sau phiên đã đồng bộ đủ', () => {
+    const base: Omit<UavSyncSession, 'id' | 'syncSessionId' | 'totalRecords' | 'syncedRecords' | 'status' | 'zoneId' | 'completedAt'> = {
+      uavId: 'UAV-GAMMA-03',
+      uavName: 'UAV Gamma 03',
+      zoneName: 'Khu Vực 3 - Sơn La',
+      flightStartTime: '2026-12-12T17:38:00Z',
+      flightEndTime: '2026-12-12T17:53:00Z',
+      flightDurationSeconds: 900,
+      batchSize: 50,
+      batchCount: 1,
+      handshakeAt: '2026-12-12T17:53:00Z',
+      lastBatchAt: '2026-12-12T17:53:00Z',
+      failedStep: null,
+      errorMessage: null,
+      records: [],
+    };
+    const raw: UavSyncSession[] = [
+      { ...base, id: 1, syncSessionId: 'uuid-handshake', zoneId: 0, totalRecords: 0, syncedRecords: 0, status: 'COMPLETED', completedAt: '2026-12-12T17:53:00Z' },
+      { ...base, id: 2, syncSessionId: 'SYNC-UAV-GAMMA-03-1797072821', zoneId: 3, totalRecords: 4, syncedRecords: 0, status: 'COMPLETED', completedAt: '2026-12-12T17:53:01Z' },
+      { ...base, id: 3, syncSessionId: 'SYNC-UAV-GAMMA-03-1797072820', zoneId: 3, totalRecords: 4, syncedRecords: 4, status: 'COMPLETED', completedAt: '2026-12-12T17:53:00Z' },
+    ];
+    const result = normalizeUavSyncSessions(raw, [{ id: 'UAV-GAMMA-03', name: 'UAV Thu Thập Gamma 03' }]);
+    expect(result).toHaveLength(1);
+    expect(result[0].syncSessionId).toBe('SYNC-UAV-GAMMA-03-1797072820');
+    expect(result[0].syncedRecords).toBe(4);
   });
 });

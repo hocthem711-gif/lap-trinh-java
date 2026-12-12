@@ -612,6 +612,76 @@ export function generateMockSyncHistory(uavs: Pick<UAV, 'id' | 'name'>[], zones:
   });
 }
 
+function getSessionEventMs(s: UavSyncSession): number {
+  const iso = s.completedAt || s.lastBatchAt || s.handshakeAt || s.flightEndTime;
+  if (!iso) return Number.NaN;
+  return Date.parse(iso);
+}
+
+/**
+ * Chuẩn hóa và loại bỏ các bản ghi handshake rỗng / bản ghi HTTP xác nhận trùng (0/N)
+ * sinh ra ngay sau khi MQTT vừa đồng bộ đủ trong cùng chuyến bay.
+ */
+export function normalizeUavSyncSessions(
+  rawList: UavSyncSession[],
+  uavs: Pick<UAV, 'id' | 'name'>[],
+): UavSyncSession[] {
+  const normalized = rawList
+    .filter(
+      (s) =>
+        !(
+          Number(s.totalRecords || 0) === 0 &&
+          Number(s.syncedRecords || 0) === 0 &&
+          s.status !== 'FAILED'
+        ),
+    )
+    .map((s) => {
+      const uavId = s.uavId || 'UAV-ALPHA-01';
+      const matchedUav = uavs.find((u) => u.id === uavId);
+      const uavName = matchedUav?.name || s.uavName || uavId;
+      const batchSize = s.batchSize || 10;
+      const totalRec = typeof s.totalRecords === 'number' ? s.totalRecords : 0;
+      const syncedRec = typeof s.syncedRecords === 'number' ? s.syncedRecords : 0;
+      const batchCount = totalRec > 0 ? Math.ceil(totalRec / batchSize) : 0;
+      const rawRecords = Array.isArray(s.records) ? s.records : [];
+      const records =
+        totalRec > 0 && rawRecords.length > totalRec
+          ? rawRecords.slice(0, totalRec)
+          : rawRecords;
+
+      return {
+        ...s,
+        uavId,
+        uavName,
+        totalRecords: totalRec,
+        syncedRecords: syncedRec,
+        batchSize,
+        batchCount,
+        records,
+      };
+    });
+
+  return normalized.filter((s) => {
+    if (s.status !== 'COMPLETED' || s.syncedRecords !== 0 || s.totalRecords <= 0) {
+      return true;
+    }
+    const sMs = getSessionEventMs(s);
+    const hasPrimarySibling = normalized.some((other) => {
+      if (other === s) return false;
+      if (other.status !== 'COMPLETED' || other.syncedRecords <= 0) return false;
+      if (other.uavId !== s.uavId) return false;
+      if ((other.zoneId ?? null) !== (s.zoneId ?? null)) return false;
+      const otherMs = getSessionEventMs(other);
+      return (
+        Number.isFinite(sMs) &&
+        Number.isFinite(otherMs) &&
+        Math.abs(otherMs - sMs) <= 60_000
+      );
+    });
+    return !hasPrimarySibling;
+  });
+}
+
 /**
  * Lấy lịch sử đồng bộ ngoại tuyến thực tế của UAV từ Backend (/uav-sync/sessions).
  */
@@ -622,28 +692,7 @@ export async function fetchUavSyncHistory(
   try {
     const res = await apiRequest<UavSyncSession[]>('/uav-sync/sessions');
     if (Array.isArray(res.data)) {
-      const normalized = res.data.map((s) => {
-        const uavId = s.uavId || 'UAV-ALPHA-01';
-        const matchedUav = uavs.find((u) => u.id === uavId);
-        const uavName = matchedUav?.name || s.uavName || uavId;
-        const batchSize = s.batchSize || 10;
-        const totalRec = typeof s.totalRecords === 'number' ? s.totalRecords : 0;
-        const syncedRec = typeof s.syncedRecords === 'number' ? s.syncedRecords : 0;
-        const batchCount = totalRec > 0 ? Math.ceil(totalRec / batchSize) : 0;
-        const records = Array.isArray(s.records) ? s.records : [];
-
-        return {
-          ...s,
-          uavId,
-          uavName,
-          totalRecords: totalRec,
-          syncedRecords: syncedRec,
-          batchSize,
-          batchCount,
-          records,
-        };
-      });
-      return { sessions: normalized, source: 'API' };
+      return { sessions: normalizeUavSyncSessions(res.data, uavs), source: 'API' };
     }
     return { sessions: [], source: 'API' };
   } catch {

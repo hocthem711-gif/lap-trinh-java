@@ -372,12 +372,14 @@ export function computeRealtimeStats(sensors: RealtimeSensorNode[]): RealtimeSta
   const warningCount = sensors.filter(s => s.status === 'WARNING').length;
   const offlineCount = sensors.filter(s => s.status === 'OFFLINE').length;
 
-  const onlineSensors = sensors.filter(s => s.status !== 'OFFLINE');
-  const avgTemperature = onlineSensors.length > 0
-    ? onlineSensors.reduce((sum, s) => sum + s.readings.temperature, 0) / onlineSensors.length
+  const measuredSensors = sensors.filter(
+    s => s.hasCollectedData ?? (s.status !== 'OFFLINE' || Boolean(s.lastUpdated)),
+  );
+  const avgTemperature = measuredSensors.length > 0
+    ? measuredSensors.reduce((sum, s) => sum + s.readings.temperature, 0) / measuredSensors.length
     : 0;
-  const avgHumidity = onlineSensors.length > 0
-    ? onlineSensors.reduce((sum, s) => sum + s.readings.airHumidity, 0) / onlineSensors.length
+  const avgHumidity = measuredSensors.length > 0
+    ? measuredSensors.reduce((sum, s) => sum + s.readings.airHumidity, 0) / measuredSensors.length
     : 0;
 
   return {

@@ -770,7 +770,7 @@
 
 .zcs-modal {
   width: 100%;
-  max-width: 820px;
+  max-width: 920px;
   max-height: 88vh;
   overflow-y: auto;
   background: #0f172a;
@@ -918,7 +918,7 @@
 
 .zcs-modal-table-wrap {
   max-height: 320px;
-  overflow-y: auto;
+  overflow: auto;
   border-radius: 11px;
   border: 1px solid rgba(255, 255, 255, 0.07);
 }
@@ -1204,6 +1204,49 @@
 .zcs-table td {
   color: #1e293b;
   border-bottom: 1px solid #f1f5f9;
+}
+
+.zcs-modal .zcs-table th {
+  color: #cbd5e1;
+  background: #1e293b;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  white-space: nowrap;
+}
+
+.zcs-modal .zcs-table td {
+  color: #e2e8f0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  white-space: nowrap;
+}
+
+.zcs-modal .zcs-table tbody tr:hover {
+  background: rgba(99, 102, 241, 0.08);
+}
+
+.zcs-modal .zcs-table td code {
+  color: #a5b4fc;
+  font-weight: 600;
+}
+
+.zcs-btn-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 15px;
+  border-radius: 11px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.zcs-btn-refresh:hover {
+  background: #eef2ff;
+  border-color: #a5b4fc;
+  color: #4338ca;
 }
 
 .zcs-clickable-row:hover {

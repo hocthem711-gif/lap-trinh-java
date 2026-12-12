@@ -171,7 +171,13 @@ export const selectFilteredSensors = createSelector(
     sensors.filter(sensor => {
       if (filter.zoneId !== null && sensor.zoneId !== filter.zoneId) return false;
       if (filter.status !== 'ALL' && sensor.status !== filter.status) return false;
-      if (filter.sensorType !== 'ALL' && sensor.sensorType !== filter.sensorType) return false;
+      if (filter.sensorType !== 'ALL') {
+        const isMultiSensorStation = /^DEV-Z\d+-\d+/i.test(sensor.sensorCode);
+        const matchesType =
+          sensor.sensorType === filter.sensorType ||
+          (filter.sensorType === 'PH' && isMultiSensorStation);
+        if (!matchesType) return false;
+      }
       if (filter.searchQuery) {
         const q = filter.searchQuery.toLowerCase();
         if (

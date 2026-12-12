@@ -98,7 +98,9 @@ function SensorPopupContent({ sensor }: { sensor: RealtimeSensorNode }) {
   const getBatteryClass = (b: number) => b <= 20 ? 'popup-bat-critical' : b <= 40 ? 'popup-bat-low' : 'popup-bat-good';
 
   const formatTime = (iso: string) => {
+    if (!iso) return '—';
     const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
     return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   };
 
@@ -199,14 +201,20 @@ function SensorPopupContent({ sensor }: { sensor: RealtimeSensorNode }) {
       <div className="popup-hw-row">
         <div className="popup-hw-item">
           <BatteryMedium size={14} />
-          <div className="popup-bat-bar">
-            <div className={`popup-bat-fill ${getBatteryClass(sensor.battery)}`} style={{ width: `${sensor.battery}%` }} />
-          </div>
-          <span className={getBatteryClass(sensor.battery)}>{sensor.battery}%</span>
+          {hasCollected ? (
+            <>
+              <div className="popup-bat-bar">
+                <div className={`popup-bat-fill ${getBatteryClass(sensor.battery)}`} style={{ width: `${sensor.battery}%` }} />
+              </div>
+              <span className={getBatteryClass(sensor.battery)}>{sensor.battery}%</span>
+            </>
+          ) : (
+            <span>—</span>
+          )}
         </div>
         <div className="popup-hw-item">
           <Signal size={14} />
-          <span>{sensor.signal}%</span>
+          <span>{hasCollected ? `${sensor.signal}%` : '—'}</span>
         </div>
         <div className="popup-hw-item popup-time">
           🕐 {formatTime(sensor.lastUpdated)}

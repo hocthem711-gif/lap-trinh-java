@@ -114,7 +114,9 @@ function SensorRealtimeTable({ onViewOnMap }: SensorRealtimeTableProps) {
   };
 
   const formatTime = (iso: string) => {
+    if (!iso) return '—';
     const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
     return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   };
 
@@ -123,7 +125,10 @@ function SensorRealtimeTable({ onViewOnMap }: SensorRealtimeTableProps) {
     onViewOnMap?.(sensorId);
   };
 
-  const lowBatteryCount = allSensors.filter(s => s.battery < 20).length;
+  const hasAnyCollected = allSensors.some(s => s.hasCollectedData ?? Boolean(s.lastUpdated));
+  const lowBatteryCount = allSensors.filter(
+    s => (s.hasCollectedData ?? Boolean(s.lastUpdated)) && s.battery < 20,
+  ).length;
 
   const hasActiveFilter = filter.zoneId !== null || filter.status !== 'ALL' ||
     filter.sensorType !== 'ALL' || filter.searchQuery !== '';
@@ -156,14 +161,14 @@ function SensorRealtimeTable({ onViewOnMap }: SensorRealtimeTableProps) {
         <div className="rt-kpi-card">
           <div className="rt-kpi-icon rt-kpi-temp"><Thermometer size={20} /></div>
           <div className="rt-kpi-data">
-            <span className="rt-kpi-value">{stats.avgTemperature}°C</span>
+            <span className="rt-kpi-value">{hasAnyCollected ? `${stats.avgTemperature}°C` : '—'}</span>
             <span className="rt-kpi-label">Nhiệt độ TB</span>
           </div>
         </div>
         <div className="rt-kpi-card">
           <div className="rt-kpi-icon rt-kpi-humi"><Droplets size={20} /></div>
           <div className="rt-kpi-data">
-            <span className="rt-kpi-value">{stats.avgHumidity}%</span>
+            <span className="rt-kpi-value">{hasAnyCollected ? `${stats.avgHumidity}%` : '—'}</span>
             <span className="rt-kpi-label">Độ ẩm TB</span>
           </div>
         </div>
@@ -317,12 +322,16 @@ function SensorRealtimeTable({ onViewOnMap }: SensorRealtimeTableProps) {
                     {hasData && sensor.readings.ph > 0 ? `${sensor.readings.ph.toFixed(2)} pH` : '—'}
                   </td>
                   <td>
-                    <div className="rt-battery-cell">
-                      <div className={`rt-battery-bar ${getBatteryClass(sensor.battery)}`}>
-                        <div className="rt-battery-fill" style={{ width: `${sensor.battery}%` }} />
+                    {hasData ? (
+                      <div className="rt-battery-cell">
+                        <div className={`rt-battery-bar ${getBatteryClass(sensor.battery)}`}>
+                          <div className="rt-battery-fill" style={{ width: `${sensor.battery}%` }} />
+                        </div>
+                        <span className={getBatteryClass(sensor.battery)}>{sensor.battery}%</span>
                       </div>
-                      <span className={getBatteryClass(sensor.battery)}>{sensor.battery}%</span>
-                    </div>
+                    ) : (
+                      <span>—</span>
+                    )}
                   </td>
                   <td>
                     <div className="rt-signal-cell">

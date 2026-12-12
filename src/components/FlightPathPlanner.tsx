@@ -31,8 +31,6 @@ import {
   Copy,
   MapPin,
   Sparkles,
-  Play,
-  Pause,
   RotateCcw,
   CheckCircle2,
   Plane,
@@ -93,8 +91,6 @@ import {
 import {
   saveMissionRoute,
   setStatus,
-  abortMission,
-  completeMission,
   MissionStatus,
 } from '../store/slices/missionSlice';
 import 'leaflet/dist/leaflet.css';
@@ -123,6 +119,7 @@ const ZONE_FLIGHT_META: Record<
   {
     name: string;
     color: string;
+    defaultUavId: string;
     presetWaypoints: Array<{
       latitude: number;
       longitude: number;
@@ -135,6 +132,7 @@ const ZONE_FLIGHT_META: Record<
   1: {
     name: 'Zone A1 — Khu Vực 1 - Đà Lạt (Lâm Đồng)',
     color: '#10b981',
+    defaultUavId: 'UAV-ALPHA-01',
     presetWaypoints: [
       { latitude: 11.9389, longitude: 108.4654, altitude: 30, speed: 8, type: WaypointType.TAKEOFF },
       { latitude: 11.9402, longitude: 108.4658, altitude: 50, speed: 10, type: WaypointType.NORMAL },
@@ -145,6 +143,7 @@ const ZONE_FLIGHT_META: Record<
   2: {
     name: 'Zone B1 — Khu Vực 2 - Đồng Nai (Đông Nam Bộ)',
     color: '#0ea5e9',
+    defaultUavId: 'UAV-BETA-02',
     presetWaypoints: [
       { latitude: 10.9334, longitude: 107.2319, altitude: 35, speed: 9, type: WaypointType.TAKEOFF },
       { latitude: 10.9376, longitude: 107.2319, altitude: 50, speed: 9.5, type: WaypointType.NORMAL },
@@ -155,6 +154,7 @@ const ZONE_FLIGHT_META: Record<
   3: {
     name: 'Zone C1 — Khu Vực 3 - Sơn La (Mộc Châu)',
     color: '#f59e0b',
+    defaultUavId: 'UAV-GAMMA-03',
     presetWaypoints: [
       { latitude: 20.8300, longitude: 104.6437, altitude: 30, speed: 7.5, type: WaypointType.TAKEOFF },
       { latitude: 20.8279, longitude: 104.6444, altitude: 45, speed: 8, type: WaypointType.NORMAL },
@@ -263,15 +263,6 @@ const WAYPOINT_TYPE_LABELS: Record<WaypointType, string> = {
   RETURN_HOME: '🏠 Quay về (RTH)',
 };
 
-const MISSION_STATUS_LABELS: Record<MissionStatus, string> = {
-  STANDBY: 'Chờ lệnh',
-  PLANNING: 'Đã lập kế hoạch',
-  ACTIVE: 'Đang bay',
-  PAUSED: 'Tạm dừng',
-  COMPLETED: 'Hoàn thành',
-  ABORTED: 'Khẩn cấp (RTH)',
-};
-
 function inferWaypointType(label: string, idx: number, total: number): WaypointType {
   const upper = label.toUpperCase();
   if (upper.includes('TAKEOFF')) return WaypointType.TAKEOFF;
@@ -340,7 +331,6 @@ export default function FlightPathPlanner() {
   const uavId = useSelector((state: RootState) => state.waypoint.uavId);
   const zoneId = useSelector((state: RootState) => state.waypoint.zoneId);
   const zoneBounds = useSelector(selectZoneBounds);
-  const missionStatus = useSelector((state: RootState) => state.mission.status);
   const deviceUavs = useSelector((state: RootState) => state.device.uavs);
   const monitorSessions = useSelector((state: RootState) => state.flightMonitor.sessions);
 
@@ -585,14 +575,15 @@ export default function FlightPathPlanner() {
   }, [mapRef, zoneId, waypoints, getZoneBoundBox]);
 
   const applyZonePresetToMap = useCallback(
-    (targetZoneId: number) => {
+    (targetZoneId: number, preserveCurrentUav = false) => {
       const zoneCfg = ZONE_FLIGHT_META[targetZoneId] ?? ZONE_FLIGHT_META[1];
+      const nextUavId = preserveCurrentUav ? uavId : zoneCfg.defaultUavId;
       const zBox = getZoneBoundBox(targetZoneId);
       setDraftZoneBounds(null);
       dispatch(
         loadRouteForUav({
-          uavId,
-          missionName: `Tuần tra ${zoneCfg.name} (${uavId})`,
+          uavId: nextUavId,
+          missionName: `Tuần tra ${zoneCfg.name} (${nextUavId})`,
           zoneId: targetZoneId,
           waypoints: zoneCfg.presetWaypoints,
         }),
@@ -609,7 +600,7 @@ export default function FlightPathPlanner() {
   const handleLoadPreset = useCallback(() => {
     const zoneCfg = ZONE_FLIGHT_META[zoneId];
     if (zoneCfg) {
-      applyZonePresetToMap(zoneId);
+      applyZonePresetToMap(zoneId, true);
       return;
     }
     dispatch(loadPresetWaypoints());
@@ -1300,13 +1291,10 @@ export default function FlightPathPlanner() {
           </div>
         </div>
 
-        {/* Mission Info & Flight Control Panel */}
+        {/* Mission Info & Geofence Setup Panel */}
         <div className="config-panel">
           <h3>
-            <Plane size={16} /> Thông tin & Điều khiển Mission
-            <span className={`mission-status-pill ${missionStatus.toLowerCase()}`}>
-              {MISSION_STATUS_LABELS[missionStatus]}
-            </span>
+            <Plane size={16} /> Thông tin & Thiết lập Mission
           </h3>
 
           <div className="config-row">
@@ -1321,31 +1309,31 @@ export default function FlightPathPlanner() {
           </div>
 
           <div className="config-row">
-            <label>Thiết bị / Zone</label>
-            <div style={{ display: 'flex', gap: 6, flex: 1, minWidth: 0, justifyContent: 'flex-end' }}>
-              <select
-                className="config-select-input"
-                style={{ flex: 1, minWidth: 0, textOverflow: 'ellipsis' }}
-                value={uavId}
-                onChange={(e) => loadUavCurrentRoute(e.target.value, mapRef)}
-              >
-                {uavOptions.map((uav) => (
-                  <option key={uav.id} value={uav.id}>
-                    {uav.id} ({uav.model})
-                  </option>
-                ))}
-              </select>
-              <select
-                className="config-select-input"
-                style={{ flexShrink: 0, width: 132 }}
-                value={zoneId}
-                onChange={(e) => applyZonePresetToMap(Number(e.target.value))}
-              >
-                <option value={1}>Zone A1 - Đà Lạt</option>
-                <option value={2}>Zone B1 - Đồng Nai</option>
-                <option value={3}>Zone C1 - Sơn La</option>
-              </select>
-            </div>
+            <label>Thiết bị UAV</label>
+            <select
+              className="config-select-input config-select-wide"
+              value={uavId}
+              onChange={(e) => loadUavCurrentRoute(e.target.value, mapRef)}
+            >
+              {uavOptions.map((uav) => (
+                <option key={uav.id} value={uav.id}>
+                  {uav.id} ({uav.model})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="config-row">
+            <label>Khu vực (Zone)</label>
+            <select
+              className="config-select-input config-select-wide"
+              value={zoneId}
+              onChange={(e) => applyZonePresetToMap(Number(e.target.value))}
+            >
+              <option value={1}>Zone A1 - Đà Lạt</option>
+              <option value={2}>Zone B1 - Đồng Nai</option>
+              <option value={3}>Zone C1 - Sơn La</option>
+            </select>
           </div>
 
           <div className="zone-size-panel">
@@ -1398,78 +1386,6 @@ export default function FlightPathPlanner() {
                 <RotateCcw size={12} />
               </button>
             </div>
-          </div>
-
-          <div className="mission-control-btns">
-            <button
-              type="button"
-              className="mc-btn start"
-              disabled={waypoints.length < 2 || missionStatus === MissionStatus.ACTIVE}
-              onClick={async () => {
-                if (hasOOB) {
-                  showFeedbackBanner(
-                    `⚠ Khóa an toàn Geofence: Không thể cất cánh khi điểm ${oobPointLabels} nằm ngoài khung ${activeZoneLabel}!`,
-                    'error',
-                  );
-                  return;
-                }
-                if (!sensorCoverage.allCovered) {
-                  showFeedbackBanner(
-                    `⚠ Lộ trình hiện tại nếu bay sẽ bị mất gói tin! UAV chưa đi vào tất cả vòng tròn cảm biến (${SENSOR_COLLECTION_RADIUS_M}m): ${missedSensorSummary}`,
-                    'error',
-                    7000,
-                  );
-                  return;
-                }
-                dispatch(setStatus(MissionStatus.ACTIVE));
-                const resolvedName =
-                  missionName || `Mission ${new Date().toLocaleDateString('vi-VN')}`;
-                let createdMissionId: number | undefined;
-                try {
-                  const res = await apiRequest<{ id?: number }>('/missions', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                      ...missionPayload,
-                      name: resolvedName,
-                      missionName: resolvedName,
-                    }),
-                  });
-                  if (typeof res.data?.id === 'number') {
-                    createdMissionId = res.data.id;
-                  }
-                } catch {
-                  // Fallback local
-                }
-                pushRouteToFlightMonitor(resolvedName, createdMissionId);
-              }}
-            >
-              <Play size={13} /> Bay
-            </button>
-            <button
-              type="button"
-              className="mc-btn pause"
-              disabled={missionStatus !== MissionStatus.ACTIVE}
-              onClick={() => dispatch(setStatus(MissionStatus.PAUSED))}
-            >
-              <Pause size={13} /> Tạm dừng
-            </button>
-            <button
-              type="button"
-              className="mc-btn complete"
-              disabled={missionStatus !== MissionStatus.ACTIVE && missionStatus !== MissionStatus.PAUSED}
-              onClick={() => dispatch(completeMission())}
-            >
-              <CheckCircle2 size={13} /> Hoàn tất
-            </button>
-            <button
-              type="button"
-              className="mc-btn abort"
-              disabled={waypoints.length === 0}
-              onClick={() => dispatch(abortMission())}
-              title="Hủy khẩn cấp & Quay về (Return To Home)"
-            >
-              <RotateCcw size={13} /> RTH
-            </button>
           </div>
         </div>
 
