@@ -134,6 +134,18 @@ function getWaypointNodeIcon(order: number, visitState: WaypointVisitState): L.D
   return icon;
 }
 
+function formatNoteDateTime(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 interface FlyingEnvelopeItem {
   id: string;
   stationCode: string;
@@ -1648,6 +1660,7 @@ export default function FlightMonitoringNote({
                           {prioInfo.label}
                         </span>
                         <span className="fm-wp-meta">Điểm #{note.waypointOrder}</span>
+                        <span className="fm-wp-meta">• {formatNoteDateTime(note.createdAt)}</span>
                       </div>
 
                       <div className="fm-clean-note-btns">

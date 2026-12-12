@@ -30,6 +30,7 @@ import java.util.*;
 @Service
 @Slf4j
 public class UavService {
+    private static final double CHARGE_STEP_PERCENT = 5.0;
 
     private final UavRepository uavRepository;
     private final SyncLogRepository syncLogRepository;
@@ -396,12 +397,20 @@ public class UavService {
         }
         uav.setAltitude(payload.getEffectiveAltitude());
         uav.setSpeed(payload.getEffectiveSpeed());
+        Double previousBattery = uav.getBatteryLevel();
         uav.setBatteryLevel(payload.getEffectiveBattery());
         uav.setIsConnected(true);
         uav.setLastSeenAt(LocalDateTime.now());
 
         if (payload.getFlightStatus() != null && !payload.getFlightStatus().isBlank()) {
             uav.setStatus(normalizeTelemetryFlightStatus(payload.getFlightStatus()));
+        }
+        // UAV đang chờ tại trạm: sạc dần (+CHARGE_STEP_PERCENT mỗi lần nhận telemetry) đến 100%
+        String reportedStatus = payload.getFlightStatus() != null ? payload.getFlightStatus().trim().toUpperCase() : "";
+        boolean dockedAtStation = reportedStatus.equals("LANDED") || reportedStatus.equals("COMPLETED") || reportedStatus.equals("IDLE");
+        if (dockedAtStation && uav.getBatteryLevel() != null && uav.getBatteryLevel() < 100.0) {
+            double base = Math.max(uav.getBatteryLevel(), previousBattery != null ? previousBattery : 0.0);
+            uav.setBatteryLevel(Math.min(100.0, base + CHARGE_STEP_PERCENT));
         }
         uavRepository.save(uav);
 
@@ -472,3 +481,4 @@ public class UavService {
         };
     }
 }
+

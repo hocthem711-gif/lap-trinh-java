@@ -863,6 +863,24 @@ export const alertApi = {
     return alertId;
   },
 
+  async deleteAllAlerts(alertIds: number[]): Promise<number[]> {
+    if (alertIds.length === 0) return [];
+    try {
+      await apiClient.delete('/alerts');
+    } catch {
+      const BATCH_SIZE = 5;
+      for (let i = 0; i < alertIds.length; i += BATCH_SIZE) {
+        const batch = alertIds.slice(i, i + BATCH_SIZE);
+        await Promise.allSettled(
+          batch.map((id) => apiClient.delete(`/alerts/${id}`))
+        );
+      }
+    }
+    const idSet = new Set(alertIds);
+    mockAlerts = mockAlerts.filter((a) => !idSet.has(a.id));
+    return alertIds;
+  },
+
   /**
    * Mô phỏng kịch bản Bắn Data Cực đoan của Dev 5 (Task LTJ-30):
    * - Nhiệt độ tăng vọt lên 60.0°C (vượt ngưỡng Critical Max)

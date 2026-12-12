@@ -149,7 +149,11 @@ export const selectFilteredSensors = createSelector(
   ({ sensors, selectedZoneId, typeFilter }) =>
     sensors.filter(s => {
       const matchesZone = !selectedZoneId || s.zoneId === selectedZoneId;
-      const matchesType = typeFilter === 'ALL' || s.sensorType === typeFilter;
+      const isMultiSensorStation = /^DEV-Z\d+-\d+/i.test(s.sensorCode);
+      const matchesType =
+        typeFilter === 'ALL' ||
+        s.sensorType === typeFilter ||
+        (typeFilter === 'PH' && isMultiSensorStation);
       return matchesZone && matchesType;
     }),
 );

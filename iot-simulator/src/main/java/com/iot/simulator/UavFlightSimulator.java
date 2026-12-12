@@ -15,7 +15,7 @@ public class UavFlightSimulator {
     public static final String DEFAULT_MISSION_NAME = "Mission-KhuA-Demo";
     public static final String TELEMETRY_TOPIC = "iot/ltj/uav/telemetry";
     public static final String COLLECTION_EVENT_TOPIC = "iot/ltj/uav/collected";
-    public static final double BATTERY_DRAIN_PER_MINUTE = 0.35; // 0.35%/phút
+    public static final double BATTERY_DRAIN_PER_MINUTE = 3.0; // 3%/phút (~33 phút bay liên tục)
 
     private static final Gson GSON = new Gson();
 

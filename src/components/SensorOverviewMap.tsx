@@ -1,6 +1,6 @@
 // Dev 3 - Sprint 3 (F05) & Sprint 7 (LTJ-33: WebSocket Client & Icon UAV Chuyển động trên Map)
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { MapContainer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
 import SmartMapTileLayers from './SmartMapTileLayers';
@@ -12,9 +12,12 @@ import {
   tickAllFlightSessions,
   applyLiveUavTelemetry,
   selectAllFlightSessions,
-  toggleTelemetryStream,
-  restoreFlightMonitorDefaults,
 } from '../store/slices/flightMonitorSlice';
+import {
+  addAlerts,
+  updateSensors,
+} from '../store/slices/sensorRealtimeSlice';
+import { fetchBackendOrSimulateTick } from '../services/realtimeStream';
 import {
   telemetrySocketClient,
   type LiveUavTelemetryEvent,
@@ -126,12 +129,42 @@ export default function SensorOverviewMap() {
   const dispatch = useDispatch<AppDispatch>();
 
   const sensors = useSelector((state: RootState) => state.sensorRealtime.sensors);
+  const isSensorStreaming = useSelector((state: RootState) => state.sensorRealtime.isStreaming);
+  const sensorStreamInterval = useSelector(
+    (state: RootState) => state.sensorRealtime.streamIntervalMs,
+  );
   const flightSessions = useSelector(selectAllFlightSessions);
   const isStreaming = useSelector((state: RootState) => state.flightMonitor.isStreaming);
 
   const [demoOffline, setDemoOffline] = useState(false);
   const [fitSignal, setFitSignal] = useState(0);
   const [liveTelemetry, setLiveTelemetry] = useState<Record<string, LiveUavTelemetryEvent>>({});
+  const sensorsRef = useRef(sensors);
+
+  useEffect(() => {
+    sensorsRef.current = sensors;
+  }, [sensors]);
+
+  // Tự động nạp và đồng bộ danh sách cảm biến realtime khi mở thẳng tab Bản đồ
+  const doSensorTick = useCallback(async () => {
+    const { updatedSensors, newAlerts } = await fetchBackendOrSimulateTick(sensorsRef.current);
+    dispatch(updateSensors(updatedSensors));
+    if (newAlerts.length > 0) {
+      dispatch(addAlerts(newAlerts));
+    }
+  }, [dispatch]);
+
+  useEffect(() => {
+    void doSensorTick();
+  }, [doSensorTick]);
+
+  useEffect(() => {
+    if (!isSensorStreaming) return;
+    const timer = window.setInterval(() => {
+      void doSensorTick();
+    }, sensorStreamInterval);
+    return () => window.clearInterval(timer);
+  }, [isSensorStreaming, sensorStreamInterval, doSensorTick]);
 
   // Khởi tạo danh sách chuyến bay UAV và mở kết nối WebSocket / SSE (LTJ-33)
   useEffect(() => {
@@ -224,62 +257,25 @@ export default function SensorOverviewMap() {
           <h2 style={{ margin: 0, fontSize: '1.2rem' }}>
             Bản đồ Cảm biến &amp; Đội bay UAV Realtime
           </h2>
-          <p style={{ margin: '4px 0 0', color: '#64748b', fontSize: '0.9rem' }}>
-            Hiển thị trực quan vị trí GPS cảm biến mặt đất và quỹ đạo UAV đang bay tại Nông trại Đà Lạt.
-          </p>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
-            onClick={() => setDemoOffline((v) => !v)}
-            disabled={sensors.length === 0}
+            onClick={() => setFitSignal((v) => v + 1)}
+            disabled={allBoundsPoints.length === 0}
             style={{
               padding: '7px 12px',
               borderRadius: 8,
               border: '1px solid #cbd5e1',
-              background: demoOffline ? '#fef2f2' : '#ffffff',
-              color: demoOffline ? '#dc2626' : '#334155',
+              background: '#ffffff',
+              color: '#334155',
               fontWeight: 600,
               fontSize: '0.84rem',
               cursor: 'pointer',
             }}
           >
-            {demoOffline ? 'Tắt mô phỏng Offline' : 'Thử Marker Offline'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => dispatch(toggleTelemetryStream())}
-            style={{
-              padding: '7px 12px',
-              borderRadius: 8,
-              border: '1px solid #3b82f6',
-              background: isStreaming ? '#eff6ff' : '#2563eb',
-              color: isStreaming ? '#1d4ed8' : '#ffffff',
-              fontWeight: 600,
-              fontSize: '0.84rem',
-              cursor: 'pointer',
-            }}
-          >
-            {isStreaming ? '⏸ Tạm dừng UAV bay' : '▶ Tiếp tục UAV bay'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => dispatch(restoreFlightMonitorDefaults())}
-            style={{
-              padding: '7px 12px',
-              borderRadius: 8,
-              border: '1px solid #10b981',
-              background: '#ecfdf5',
-              color: '#047857',
-              fontWeight: 600,
-              fontSize: '0.84rem',
-              cursor: 'pointer',
-            }}
-          >
-            ↻ Khởi hành lại đội bay
+            ⌖ Căn toàn bộ
           </button>
 
           <button
@@ -340,9 +336,8 @@ export default function SensorOverviewMap() {
         <FitMapBounds points={allBoundsPoints} fitSignal={fitSignal} />
 
         {/* 1. Hiển thị các Marker Cảm biến mặt đất (Sprint 3 - LTJ-13) */}
-        {sensors.map((sensor, index) => {
-          const status: RealtimeStatus =
-            demoOffline && index === 0 ? 'OFFLINE' : sensor.status;
+        {sensors.map((sensor) => {
+          const status: RealtimeStatus = sensor.status;
 
           return (
             <Marker

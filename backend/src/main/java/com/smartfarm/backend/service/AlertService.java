@@ -14,4 +14,5 @@ public interface AlertService {
     AlertResponse markAsRead(Long id);
     AlertResponse resolveAlert(Long id, String resolvedNote);
     void deleteAlert(Long id);
+    void deleteAllAlerts();
 }

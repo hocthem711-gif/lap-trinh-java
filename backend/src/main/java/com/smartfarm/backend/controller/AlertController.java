@@ -81,4 +81,11 @@ public class AlertController {
         alertService.deleteAlert(id);
         return ResponseEntity.ok(ApiResponse.success("Xóa cảnh báo thành công!", "Alert ID " + id + " đã bị xóa."));
     }
+
+    @DeleteMapping
+    @Operation(summary = "Xóa tất cả cảnh báo")
+    public ResponseEntity<ApiResponse<String>> deleteAllAlerts() {
+        alertService.deleteAllAlerts();
+        return ResponseEntity.ok(ApiResponse.success("Đã xóa tất cả cảnh báo!", "All alerts deleted."));
+    }
 }

@@ -138,6 +138,12 @@ public class AlertServiceImpl implements AlertService {
         alertRepository.delete(alert);
     }
 
+    @Override
+    @Transactional
+    public void deleteAllAlerts() {
+        alertRepository.deleteAllInBatch();
+    }
+
     private AlertResponse toResponse(Alert alert) {
         Zone zone = alert.getZone();
         Sensor sensor = alert.getSensor();
