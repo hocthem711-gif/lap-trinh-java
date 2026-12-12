@@ -19,6 +19,10 @@ public class ThresholdRequest {
 
     private Double criticalMax;
 
+    private Integer timeoutSeconds;
+
+    private Double batteryLowThreshold;
+
     private Boolean enabled;
 
     public ThresholdRequest() {}
@@ -47,6 +51,12 @@ public class ThresholdRequest {
 
     public Double getCriticalMax() { return criticalMax; }
     public void setCriticalMax(Double criticalMax) { this.criticalMax = criticalMax; }
+
+    public Integer getTimeoutSeconds() { return timeoutSeconds; }
+    public void setTimeoutSeconds(Integer timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
+
+    public Double getBatteryLowThreshold() { return batteryLowThreshold; }
+    public void setBatteryLowThreshold(Double batteryLowThreshold) { this.batteryLowThreshold = batteryLowThreshold; }
 
     public Boolean getEnabled() { return enabled; }
     public void setEnabled(Boolean enabled) { this.enabled = enabled; }

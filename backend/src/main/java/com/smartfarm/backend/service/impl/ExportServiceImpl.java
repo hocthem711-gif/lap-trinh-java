@@ -16,6 +16,7 @@ import com.smartfarm.backend.entity.AlertLevel;
 import com.smartfarm.backend.entity.AlertStatus;
 import com.smartfarm.backend.entity.Mission;
 import com.smartfarm.backend.entity.SensorData;
+import com.smartfarm.backend.entity.SensorType;
 import com.smartfarm.backend.entity.SyncLog;
 import com.smartfarm.backend.repository.AlertRepository;
 import com.smartfarm.backend.repository.MissionRepository;
@@ -70,10 +71,14 @@ public class ExportServiceImpl implements ExportService {
             CellStyle dataStyle = createDataStyle(workbook);
             CellStyle numStyle = createNumberStyle(workbook);
 
-            createTitleRow(sheet, workbook, title != null ? title : "BÁO CÁO DỮ LIỆU CẢM BIẾN SMART FARM", 6);
+            createTitleRow(sheet, workbook, title != null ? title : "BÁO CÁO GÓI TIN CẢM BIẾN UAV (5 CHỈ SỐ)", 11);
 
             Row header = sheet.createRow(2);
-            String[] headers = {"Mã Bản Ghi", "Thời Gian Đo", "Khu Vực (Zone)", "Mã Cảm Biến", "Loại Chỉ Số", "Giá Trị Đo", "Đơn Vị", "Mức Pin", "Trạng Thái"};
+            String[] headers = {
+                    "STT", "Thời gian đo", "Khu vực (Zone)", "Mã Trạm Cảm biến",
+                    "Nhiệt độ (°C)", "Độ ẩm KK (%)", "Độ ẩm đất (%)", "Ánh sáng (lux)", "Độ pH",
+                    "Pin (%)", "Trạng thái"
+            };
             for (int i = 0; i < headers.length; i++) {
                 Cell cell = header.createCell(i);
                 cell.setCellValue(headers[i]);
@@ -81,29 +86,26 @@ public class ExportServiceImpl implements ExportService {
             }
 
             int rowIdx = 3;
+            int stt = 1;
             if (dataList != null) {
                 for (SensorDataResponse d : dataList) {
                     Row r = sheet.createRow(rowIdx++);
-                    r.createCell(0).setCellValue(d.getId() != null ? d.getId() : rowIdx);
+                    r.createCell(0).setCellValue(stt++);
                     r.createCell(1).setCellValue(d.getRecordedAt() != null ? d.getRecordedAt().format(DATE_TIME_FORMATTER) : "");
                     r.createCell(2).setCellValue(d.getZoneName() != null ? d.getZoneName() : "Khu vực");
-                    r.createCell(3).setCellValue(d.getSensorCode() != null ? d.getSensorCode() : "");
-                    r.createCell(4).setCellValue(d.getSensorType() != null ? d.getSensorType().name() : "");
+                    r.createCell(3).setCellValue(stripMetricSuffix(d.getSensorCode()));
 
-                    Cell cVal = r.createCell(5);
-                    if (d.getValue() != null) {
-                        cVal.setCellValue(d.getValue());
-                        cVal.setCellStyle(numStyle);
-                    } else {
-                        cVal.setCellValue(0.0);
-                    }
+                    setMetricCell(r.createCell(4), resolveMetric(d, SensorType.TEMPERATURE), numStyle, dataStyle);
+                    setMetricCell(r.createCell(5), resolveMetric(d, SensorType.HUMIDITY), numStyle, dataStyle);
+                    setMetricCell(r.createCell(6), resolveMetric(d, SensorType.SOIL_MOISTURE), numStyle, dataStyle);
+                    setMetricCell(r.createCell(7), resolveMetric(d, SensorType.LIGHT), numStyle, dataStyle);
+                    setMetricCell(r.createCell(8), resolveMetric(d, SensorType.PH), numStyle, dataStyle);
 
-                    r.createCell(6).setCellValue(d.getUnit() != null ? d.getUnit() : "");
-                    r.createCell(7).setCellValue(d.getBatteryLevel() != null ? d.getBatteryLevel() + "%" : "100%");
-                    r.createCell(8).setCellValue(d.getStatus() != null ? d.getStatus() : "NORMAL");
+                    r.createCell(9).setCellValue(d.getBatteryLevel() != null ? Math.round(d.getBatteryLevel()) + "%" : "100%");
+                    r.createCell(10).setCellValue(d.getStatus() != null ? d.getStatus() : "NORMAL");
 
                     for (int c = 0; c < headers.length; c++) {
-                        if (c != 5) r.getCell(c).setCellStyle(dataStyle);
+                        if (c < 4 || c > 8) r.getCell(c).setCellStyle(dataStyle);
                     }
                 }
             }
@@ -270,12 +272,12 @@ public class ExportServiceImpl implements ExportService {
                                            String reportTitle) {
         try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
 
-            Sheet s1 = workbook.createSheet("TongQuan_SmartFarm");
-            createTitleRow(s1, workbook, reportTitle != null ? reportTitle : "BÁO CÁO TỔNG HỢP TOÀN TRANG TRẠI (F11)", 4);
-            createOverviewSheet(s1, workbook, sensorDataList, alertList, syncList);
+            Sheet s1 = workbook.createSheet("DuLieuCamBien_F11");
+            populateSensorDataSheet(s1, workbook, sensorDataList);
 
-            Sheet s2 = workbook.createSheet("DuLieuCamBien_F11");
-            populateSensorDataSheet(s2, workbook, sensorDataList);
+            Sheet s2 = workbook.createSheet("TongQuan_SmartFarm");
+            createTitleRow(s2, workbook, reportTitle != null ? reportTitle : "BÁO CÁO TỔNG HỢP TOÀN TRANG TRẠI (F11)", 4);
+            createOverviewSheet(s2, workbook, sensorDataList, alertList, syncList);
 
             Sheet s3 = workbook.createSheet("DanhSachCanhBao_F08");
             populateAlertSheet(s3, workbook, alertList);
@@ -339,8 +341,13 @@ public class ExportServiceImpl implements ExportService {
     private void populateSensorDataSheet(Sheet sheet, Workbook workbook, List<SensorDataResponse> dataList) {
         CellStyle headerStyle = createHeaderStyle(workbook, IndexedColors.TEAL);
         CellStyle dataStyle = createDataStyle(workbook);
+        CellStyle numStyle = createNumberStyle(workbook);
         Row header = sheet.createRow(0);
-        String[] headers = {"Mã Bản Ghi", "Thời Gian", "Phân Khu", "Mã Cảm Biến", "Loại Chỉ Số", "Giá Trị", "Đơn Vị", "Trạng Thái"};
+        String[] headers = {
+                "STT", "Thời gian đo", "Phân khu", "Mã Trạm Cảm biến",
+                "Nhiệt độ (°C)", "Độ ẩm KK (%)", "Độ ẩm đất (%)", "Ánh sáng (lux)", "Độ pH",
+                "Pin (%)", "Trạng thái"
+        };
         for (int i = 0; i < headers.length; i++) {
             Cell c = header.createCell(i);
             c.setCellValue(headers[i]);
@@ -348,22 +355,66 @@ public class ExportServiceImpl implements ExportService {
         }
 
         int rowIdx = 1;
+        int stt = 1;
         if (dataList != null) {
             for (SensorDataResponse d : dataList) {
                 Row r = sheet.createRow(rowIdx++);
-                r.createCell(0).setCellValue(d.getId() != null ? d.getId() : rowIdx);
+                r.createCell(0).setCellValue(stt++);
                 r.createCell(1).setCellValue(d.getRecordedAt() != null ? d.getRecordedAt().format(DATE_TIME_FORMATTER) : "");
                 r.createCell(2).setCellValue(d.getZoneName() != null ? d.getZoneName() : "");
-                r.createCell(3).setCellValue(d.getSensorCode() != null ? d.getSensorCode() : "");
-                r.createCell(4).setCellValue(d.getSensorType() != null ? d.getSensorType().name() : "");
-                r.createCell(5).setCellValue(d.getValue() != null ? d.getValue() : 0.0);
-                r.createCell(6).setCellValue(d.getUnit() != null ? d.getUnit() : "");
-                r.createCell(7).setCellValue(d.getStatus() != null ? d.getStatus() : "NORMAL");
+                r.createCell(3).setCellValue(stripMetricSuffix(d.getSensorCode()));
 
-                for (int c = 0; c < headers.length; c++) r.getCell(c).setCellStyle(dataStyle);
+                setMetricCell(r.createCell(4), resolveMetric(d, SensorType.TEMPERATURE), numStyle, dataStyle);
+                setMetricCell(r.createCell(5), resolveMetric(d, SensorType.HUMIDITY), numStyle, dataStyle);
+                setMetricCell(r.createCell(6), resolveMetric(d, SensorType.SOIL_MOISTURE), numStyle, dataStyle);
+                setMetricCell(r.createCell(7), resolveMetric(d, SensorType.LIGHT), numStyle, dataStyle);
+                setMetricCell(r.createCell(8), resolveMetric(d, SensorType.PH), numStyle, dataStyle);
+
+                r.createCell(9).setCellValue(d.getBatteryLevel() != null ? Math.round(d.getBatteryLevel()) + "%" : "100%");
+                r.createCell(10).setCellValue(d.getStatus() != null ? d.getStatus() : "NORMAL");
+
+                for (int c = 0; c < headers.length; c++) {
+                    if (c < 4 || c > 8) r.getCell(c).setCellStyle(dataStyle);
+                }
             }
         }
         autoSizeColumns(sheet, headers.length);
+    }
+
+    private Double resolveMetric(SensorDataResponse d, SensorType type) {
+        if (d == null) return null;
+        return switch (type) {
+            case TEMPERATURE -> d.getTemperature() != null ? d.getTemperature()
+                    : (d.getSensorType() == SensorType.TEMPERATURE ? d.getValue() : null);
+            case HUMIDITY -> d.getHumidity() != null ? d.getHumidity()
+                    : (d.getSensorType() == SensorType.HUMIDITY ? d.getValue() : null);
+            case SOIL_MOISTURE -> d.getSoilMoisture() != null ? d.getSoilMoisture()
+                    : (d.getSensorType() == SensorType.SOIL_MOISTURE ? d.getValue() : null);
+            case LIGHT -> d.getLight() != null ? d.getLight()
+                    : (d.getSensorType() == SensorType.LIGHT ? d.getValue() : null);
+            case PH -> d.getPh() != null ? d.getPh()
+                    : (d.getSensorType() == SensorType.PH ? d.getValue() : null);
+        };
+    }
+
+    private void setMetricCell(Cell cell, Double val, CellStyle numStyle, CellStyle textStyle) {
+        if (val != null) {
+            cell.setCellValue(val);
+            cell.setCellStyle(numStyle);
+        } else {
+            cell.setCellValue("—");
+            cell.setCellStyle(textStyle);
+        }
+    }
+
+    private String stripMetricSuffix(String sensorCode) {
+        if (sensorCode == null) return "";
+        for (String suffix : new String[]{"-TEMP", "-HUM", "-SOIL", "-LIGHT", "-PH"}) {
+            if (sensorCode.toUpperCase().endsWith(suffix)) {
+                return sensorCode.substring(0, sensorCode.length() - suffix.length());
+            }
+        }
+        return sensorCode;
     }
 
     private void populateAlertSheet(Sheet sheet, Workbook workbook, List<AlertResponse> alertList) {

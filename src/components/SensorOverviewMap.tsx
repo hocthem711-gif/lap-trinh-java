@@ -1,8 +1,9 @@
 // Dev 3 - Sprint 3 (F05) & Sprint 7 (LTJ-33: WebSocket Client & Icon UAV Chuyển động trên Map)
 
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { MapContainer, TileLayer, Marker, Popup, Polyline } from 'react-leaflet';
+import { MapContainer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
+import SmartMapTileLayers from './SmartMapTileLayers';
 import L from 'leaflet';
 import type { RootState, AppDispatch } from '../store';
 import type { RealtimeStatus } from '../types/realtime';
@@ -11,9 +12,12 @@ import {
   tickAllFlightSessions,
   applyLiveUavTelemetry,
   selectAllFlightSessions,
-  toggleTelemetryStream,
-  restoreFlightMonitorDefaults,
 } from '../store/slices/flightMonitorSlice';
+import {
+  addAlerts,
+  updateSensors,
+} from '../store/slices/sensorRealtimeSlice';
+import { fetchBackendOrSimulateTick } from '../services/realtimeStream';
 import {
   telemetrySocketClient,
   type LiveUavTelemetryEvent,
@@ -96,15 +100,70 @@ function createUavIcon(uavId: string, headingDeg: number, battery: number): L.Di
   });
 }
 
+function FitMapBounds({
+  points,
+  fitSignal,
+}: {
+  points: [number, number][];
+  fitSignal: number;
+}) {
+  const map = useMap();
+  const hasFittedRef = useRef(false);
+  const lastSignalRef = useRef(0);
+
+  useEffect(() => {
+    if (points.length === 0) return;
+    const isManualTrigger = fitSignal !== lastSignalRef.current;
+    if (hasFittedRef.current && !isManualTrigger) return;
+
+    lastSignalRef.current = fitSignal;
+    hasFittedRef.current = true;
+    const bounds = L.latLngBounds(points);
+    map.fitBounds(bounds, { padding: [48, 48], maxZoom: 16 });
+  }, [map, points, fitSignal]);
+
+  return null;
+}
+
 export default function SensorOverviewMap() {
   const dispatch = useDispatch<AppDispatch>();
 
   const sensors = useSelector((state: RootState) => state.sensorRealtime.sensors);
+  const isSensorStreaming = useSelector((state: RootState) => state.sensorRealtime.isStreaming);
+  const sensorStreamInterval = useSelector(
+    (state: RootState) => state.sensorRealtime.streamIntervalMs,
+  );
   const flightSessions = useSelector(selectAllFlightSessions);
   const isStreaming = useSelector((state: RootState) => state.flightMonitor.isStreaming);
 
-  const [demoOffline, setDemoOffline] = useState(false);
+  const [fitSignal, setFitSignal] = useState(0);
   const [liveTelemetry, setLiveTelemetry] = useState<Record<string, LiveUavTelemetryEvent>>({});
+  const sensorsRef = useRef(sensors);
+
+  useEffect(() => {
+    sensorsRef.current = sensors;
+  }, [sensors]);
+
+  // Tự động nạp và đồng bộ danh sách cảm biến realtime khi mở thẳng tab Bản đồ
+  const doSensorTick = useCallback(async () => {
+    const { updatedSensors, newAlerts } = await fetchBackendOrSimulateTick(sensorsRef.current);
+    dispatch(updateSensors(updatedSensors));
+    if (newAlerts.length > 0) {
+      dispatch(addAlerts(newAlerts));
+    }
+  }, [dispatch]);
+
+  useEffect(() => {
+    void doSensorTick();
+  }, [doSensorTick]);
+
+  useEffect(() => {
+    if (!isSensorStreaming) return;
+    const timer = window.setInterval(() => {
+      void doSensorTick();
+    }, sensorStreamInterval);
+    return () => window.clearInterval(timer);
+  }, [isSensorStreaming, sensorStreamInterval, doSensorTick]);
 
   // Khởi tạo danh sách chuyến bay UAV và mở kết nối WebSocket / SSE (LTJ-33)
   useEffect(() => {
@@ -130,6 +189,57 @@ export default function SensorOverviewMap() {
     return () => window.clearInterval(timer);
   }, [dispatch, isStreaming]);
 
+  // Tính vị trí hiển thị UAV tránh đè nhãn khi nhiều UAV đứng gần nhau
+  const resolvedUavs = useMemo(() => {
+    const placed: Array<[number, number]> = [];
+    const latThreshold = 0.0009;
+    const lngThreshold = 0.0014;
+
+    return flightSessions.map((session) => {
+      const live = liveTelemetry[session.uavId];
+      const rawLat = live?.latitude ?? session.latitude;
+      const rawLng = live?.longitude ?? session.longitude;
+      const battery = live?.batteryPercent ?? session.batteryPercent;
+      const speed = live?.speedMs ?? session.speedMs;
+      const heading = live?.headingDeg ?? session.headingDeg;
+
+      let lat = rawLat;
+      let lng = rawLng;
+      let attempt = 0;
+
+      while (
+        attempt < 12 &&
+        placed.some(
+          ([pLat, pLng]) =>
+            Math.abs(pLat - lat) < latThreshold && Math.abs(pLng - lng) < lngThreshold,
+        )
+      ) {
+        attempt += 1;
+        const ring = Math.floor((attempt - 1) / 6) + 1;
+        const angle = (((attempt - 1) % 6) * Math.PI) / 3;
+        lat = rawLat + Math.sin(angle) * 0.0011 * ring;
+        lng = rawLng + Math.cos(angle) * 0.0016 * ring;
+      }
+
+      placed.push([lat, lng]);
+      return { session, rawLat, rawLng, lat, lng, battery, speed, heading };
+    });
+  }, [flightSessions, liveTelemetry]);
+
+  const allBoundsPoints = useMemo<[number, number][]>(() => {
+    const pts: [number, number][] = [];
+    for (const s of sensors) {
+      pts.push([s.location.lat, s.location.lng]);
+    }
+    for (const u of resolvedUavs) {
+      pts.push([u.lat, u.lng]);
+      for (const wp of u.session.waypoints) {
+        pts.push([wp.latitude, wp.longitude]);
+      }
+    }
+    return pts;
+  }, [sensors, resolvedUavs]);
+
   return (
     <div className="panel" style={{ padding: 20 }}>
       <div
@@ -144,64 +254,27 @@ export default function SensorOverviewMap() {
       >
         <div>
           <h2 style={{ margin: 0, fontSize: '1.2rem' }}>
-            Bản đồ Cảm biến (F05) &amp; Đội bay UAV Realtime (LTJ-33)
+            Bản đồ Cảm biến &amp; Đội bay UAV Realtime
           </h2>
-          <p style={{ margin: '4px 0 0', color: '#64748b', fontSize: '0.9rem' }}>
-            Hiển thị trực quan vị trí GPS cảm biến mặt đất và quỹ đạo UAV đang bay tại Nông trại Đà Lạt.
-          </p>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
-            onClick={() => setDemoOffline((v) => !v)}
-            disabled={sensors.length === 0}
+            onClick={() => setFitSignal((v) => v + 1)}
+            disabled={allBoundsPoints.length === 0}
             style={{
               padding: '7px 12px',
               borderRadius: 8,
               border: '1px solid #cbd5e1',
-              background: demoOffline ? '#fef2f2' : '#ffffff',
-              color: demoOffline ? '#dc2626' : '#334155',
+              background: '#ffffff',
+              color: '#334155',
               fontWeight: 600,
               fontSize: '0.84rem',
               cursor: 'pointer',
             }}
           >
-            {demoOffline ? 'Tắt mô phỏng Offline' : 'Thử Marker Offline'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => dispatch(toggleTelemetryStream())}
-            style={{
-              padding: '7px 12px',
-              borderRadius: 8,
-              border: '1px solid #3b82f6',
-              background: isStreaming ? '#eff6ff' : '#2563eb',
-              color: isStreaming ? '#1d4ed8' : '#ffffff',
-              fontWeight: 600,
-              fontSize: '0.84rem',
-              cursor: 'pointer',
-            }}
-          >
-            {isStreaming ? '⏸ Tạm dừng UAV bay' : '▶ Tiếp tục UAV bay'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => dispatch(restoreFlightMonitorDefaults())}
-            style={{
-              padding: '7px 12px',
-              borderRadius: 8,
-              border: '1px solid #10b981',
-              background: '#ecfdf5',
-              color: '#047857',
-              fontWeight: 600,
-              fontSize: '0.84rem',
-              cursor: 'pointer',
-            }}
-          >
-            ↻ Khởi hành lại đội bay
+            ⌖ Căn toàn bộ
           </button>
         </div>
       </div>
@@ -240,21 +313,19 @@ export default function SensorOverviewMap() {
           zIndex: 0,
         }}
       >
-        <TileLayer
-          attribution="&copy; OpenStreetMap contributors"
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-        />
+        <SmartMapTileLayers />
+        <FitMapBounds points={allBoundsPoints} fitSignal={fitSignal} />
 
         {/* 1. Hiển thị các Marker Cảm biến mặt đất (Sprint 3 - LTJ-13) */}
-        {sensors.map((sensor, index) => {
-          const status: RealtimeStatus =
-            demoOffline && index === 0 ? 'OFFLINE' : sensor.status;
+        {sensors.map((sensor) => {
+          const status: RealtimeStatus = sensor.status;
 
           return (
             <Marker
               key={sensor.id}
               position={[sensor.location.lat, sensor.location.lng]}
               icon={createStatusIcon(status)}
+              zIndexOffset={100}
             >
               <Popup>
                 <strong>{sensor.sensorCode}</strong>
@@ -269,25 +340,7 @@ export default function SensorOverviewMap() {
         })}
 
         {/* 2. Hiển thị đường bay Waypoints và Icon UAV chuyển động (Sprint 7 - LTJ-33) */}
-        {flightSessions.map((session, idx) => {
-          const live = liveTelemetry[session.uavId];
-          const rawLat = live?.latitude ?? session.latitude;
-          const rawLng = live?.longitude ?? session.longitude;
-          const battery = live?.batteryPercent ?? session.batteryPercent;
-          const speed = live?.speedMs ?? session.speedMs;
-          const heading = live?.headingDeg ?? session.headingDeg;
-
-          // Tách nhẹ góc hiển thị nếu 2 UAV đang cùng đỗ trùng tọa độ trạm Home để nhãn không đè lên nhau
-          const hasCollision = flightSessions
-            .slice(0, idx)
-            .some(
-              (other) =>
-                Math.abs(other.latitude - rawLat) < 0.00025 &&
-                Math.abs(other.longitude - rawLng) < 0.00025,
-            );
-          const lat = hasCollision ? rawLat + 0.00055 * idx : rawLat;
-          const lng = hasCollision ? rawLng + 0.00055 * (idx % 2 === 0 ? 1 : -1) : rawLng;
-
+        {resolvedUavs.map(({ session, rawLat, rawLng, lat, lng, battery, speed, heading }, idx) => {
           const routePositions: [number, number][] = session.waypoints.map((wp) => [
             wp.latitude,
             wp.longitude,
@@ -305,6 +358,7 @@ export default function SensorOverviewMap() {
               <Marker
                 position={[lat, lng]}
                 icon={createUavIcon(session.uavId, heading, battery)}
+                zIndexOffset={1000 + idx}
               >
                 <Popup>
                   <strong>

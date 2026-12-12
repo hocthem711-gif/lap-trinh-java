@@ -10,8 +10,6 @@ import { zoneApi, uavApi } from '../../services/api';
 import {
   fetchZoneSeries,
   fetchUavSyncHistory,
-  generateMockZoneSeries,
-  generateMockSyncHistory,
   buildSyncSession,
 } from '../../services/analyticsService';
 import type {
@@ -38,11 +36,9 @@ const DEFAULT_ZONES: ZoneOption[] = [
 ];
 
 const DEFAULT_UAVS: { id: string; name: string }[] = [
-  { id: 'UAV-001', name: 'UAV Trinh sát 01' },
-  { id: 'UAV-002', name: 'UAV Phun thuốc 01' },
-  { id: 'UAV-003', name: 'UAV Giám sát 02' },
-  { id: 'UAV-005', name: 'UAV Phun thuốc 02' },
-  { id: 'UAV-007', name: 'UAV Trinh sát 03' },
+  { id: 'UAV-ALPHA-01', name: 'UAV Thu Thập Alpha 01' },
+  { id: 'UAV-BETA-02', name: 'UAV Thu Thập Beta 02' },
+  { id: 'UAV-GAMMA-03', name: 'UAV Thu Thập Gamma 03' },
 ];
 
 // ==================== STATE INTERFACE ====================
@@ -52,11 +48,15 @@ interface AnalyticsState {
   uavs: { id: string; name: string }[];
   zoneAId: number;
   zoneBId: number;
+  zoneCId: number;
+  uavZoneAId: number;
+  uavZoneBId: number;
   metric: ComparisonMetric;
   timeRange: TimeRangePreset;
   chartMode: ChartMode;
   seriesA: ZoneSeries;
   seriesB: ZoneSeries;
+  seriesC: ZoneSeries;
   loadingSeries: boolean;
   syncSessions: UavSyncSession[];
   syncSource: 'API' | 'MOCK';
@@ -65,23 +65,35 @@ interface AnalyticsState {
   selectedSessionId: number | null;
 }
 
-const initialSeriesA = generateMockZoneSeries(1, DEFAULT_ZONES[0].name, 'temperature', '24H');
-const initialSeriesB = generateMockZoneSeries(2, DEFAULT_ZONES[1].name, 'temperature', '24H');
-const initialSessions = generateMockSyncHistory(DEFAULT_UAVS, DEFAULT_ZONES);
+function createEmptyZoneSeries(zoneId: number, zoneName: string): ZoneSeries {
+  return {
+    zoneId,
+    zoneName,
+    metric: 'temperature',
+    timeRange: '24H',
+    points: [],
+    stats: { avg: 0, min: 0, max: 0, latest: 0, count: 0 },
+    source: 'API',
+  };
+}
 
 const initialState: AnalyticsState = {
-  zones: DEFAULT_ZONES,
-  uavs: DEFAULT_UAVS,
+  zones: [],
+  uavs: [],
   zoneAId: 1,
   zoneBId: 2,
+  zoneCId: 3,
+  uavZoneAId: 1,
+  uavZoneBId: 2,
   metric: 'temperature',
   timeRange: '24H',
   chartMode: 'line',
-  seriesA: initialSeriesA,
-  seriesB: initialSeriesB,
+  seriesA: createEmptyZoneSeries(1, DEFAULT_ZONES[0].name),
+  seriesB: createEmptyZoneSeries(2, DEFAULT_ZONES[1].name),
+  seriesC: createEmptyZoneSeries(3, DEFAULT_ZONES[2].name),
   loadingSeries: false,
-  syncSessions: initialSessions,
-  syncSource: 'MOCK',
+  syncSessions: [],
+  syncSource: 'API',
   loadingSync: false,
   syncFilter: {
     uavId: 'ALL',
@@ -108,24 +120,26 @@ export const initAnalyticsMetadata = createAsyncThunk(
     }));
     const uavs = uavsRaw.map(u => ({ id: u.id, name: u.name }));
     return {
-      zones: zones.length > 0 ? zones : DEFAULT_ZONES,
-      uavs: uavs.length > 0 ? uavs : DEFAULT_UAVS,
+      zones,
+      uavs,
     };
   },
 );
 
-/** Tải chuỗi dữ liệu so sánh cho cả 2 Zone (Zone A & Zone B) */
+/** Tải chuỗi dữ liệu so sánh cho 3 Zone (Zone A, Zone B & Zone C) */
 export const loadComparisonSeries = createAsyncThunk(
   'analytics/loadComparisonSeries',
   async (_, { getState }) => {
     const state = (getState() as { analytics: AnalyticsState }).analytics;
     const zoneA = state.zones.find(z => z.id === state.zoneAId) ?? DEFAULT_ZONES[0];
     const zoneB = state.zones.find(z => z.id === state.zoneBId) ?? DEFAULT_ZONES[1];
-    const [seriesA, seriesB] = await Promise.all([
+    const zoneC = state.zones.find(z => z.id === state.zoneCId) ?? DEFAULT_ZONES[2];
+    const [seriesA, seriesB, seriesC] = await Promise.all([
       fetchZoneSeries(zoneA, state.metric, state.timeRange),
       fetchZoneSeries(zoneB, state.metric, state.timeRange),
+      fetchZoneSeries(zoneC, state.metric, state.timeRange),
     ]);
-    return { seriesA, seriesB };
+    return { seriesA, seriesB, seriesC };
   },
 );
 
@@ -150,6 +164,9 @@ const analyticsSlice = createSlice({
     setZoneBId(state, action: PayloadAction<number>) {
       state.zoneBId = action.payload;
     },
+    setZoneCId(state, action: PayloadAction<number>) {
+      state.zoneCId = action.payload;
+    },
     swapZones(state) {
       const tmpId = state.zoneAId;
       state.zoneAId = state.zoneBId;
@@ -157,6 +174,17 @@ const analyticsSlice = createSlice({
       const tmpSeries = state.seriesA;
       state.seriesA = state.seriesB;
       state.seriesB = tmpSeries;
+    },
+    setUavZoneAId(state, action: PayloadAction<number>) {
+      state.uavZoneAId = action.payload;
+    },
+    setUavZoneBId(state, action: PayloadAction<number>) {
+      state.uavZoneBId = action.payload;
+    },
+    swapUavZones(state) {
+      const tmp = state.uavZoneAId;
+      state.uavZoneAId = state.uavZoneBId;
+      state.uavZoneBId = tmp;
     },
     setComparisonMetric(state, action: PayloadAction<ComparisonMetric>) {
       state.metric = action.payload;
@@ -250,6 +278,7 @@ const analyticsSlice = createSlice({
         state.loadingSeries = false;
         state.seriesA = action.payload.seriesA;
         state.seriesB = action.payload.seriesB;
+        state.seriesC = action.payload.seriesC;
       })
       .addCase(loadComparisonSeries.rejected, state => {
         state.loadingSeries = false;
@@ -272,7 +301,11 @@ const analyticsSlice = createSlice({
 export const {
   setZoneAId,
   setZoneBId,
+  setZoneCId,
   swapZones,
+  setUavZoneAId,
+  setUavZoneBId,
+  swapUavZones,
   setComparisonMetric,
   setTimeRange,
   setChartMode,

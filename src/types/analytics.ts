@@ -13,10 +13,13 @@ import type { SensorType } from './index';
 // ==================== PHẦN 1: SO SÁNH 2 ZONE (F07) ====================
 
 /** Các chỉ số môi trường có thể đem ra so sánh giữa 2 Zone */
-export type ComparisonMetric = 'temperature' | 'airHumidity' | 'soilMoisture' | 'light' | 'co2';
+export type ComparisonMetric = 'temperature' | 'airHumidity' | 'soilMoisture' | 'light' | 'ph';
 
 /** Khung thời gian so sánh */
-export type TimeRangePreset = '24H' | '7D' | '30D';
+export type TimeRangePreset = '1H' | '24H' | '7D' | '30D';
+
+/** Tab chính trên trang So sánh & Đồng bộ UAV */
+export type ComparisonTab = 'sensors' | 'uav-packets';
 
 /** Kiểu biểu đồ hiển thị */
 export type ChartMode = 'line' | 'bar';
@@ -38,6 +41,7 @@ export interface SeriesStats {
   max: number;
   latest: number;
   count: number; // Số điểm có dữ liệu (bỏ qua null)
+  latestRecordedAt?: string | null; // Thời điểm ghi nhận thực tế của gói tin mới nhất (ISO string)
 }
 
 /** Kết quả chuỗi dữ liệu của 1 Zone */
@@ -72,10 +76,11 @@ export const METRIC_CONFIG: Record<ComparisonMetric, MetricConfig> = {
   airHumidity:  { label: 'Độ ẩm không khí',   unit: '%',   icon: '💧', decimals: 1, sensorType: 'HUMIDITY' },
   soilMoisture: { label: 'Độ ẩm đất',         unit: '%',   icon: '🌱', decimals: 1, sensorType: 'SOIL_MOISTURE' },
   light:        { label: 'Ánh sáng',          unit: 'lux', icon: '☀️', decimals: 0, sensorType: 'LIGHT' },
-  co2:          { label: 'Nồng độ CO₂',       unit: 'ppm', icon: '💨', decimals: 0, sensorType: 'CO2' },
+  ph:           { label: 'Độ pH',             unit: 'pH',  icon: '🧪', decimals: 2, sensorType: 'PH' },
 };
 
 export const TIME_RANGE_LABELS: Record<TimeRangePreset, string> = {
+  '1H': '1 giờ qua',
   '24H': '24 giờ qua',
   '7D': '7 ngày qua',
   '30D': '30 ngày qua',
@@ -124,6 +129,7 @@ export interface SyncRecord {
   humidity: number;
   soilMoisture: number;
   light: number;
+  ph?: number;
   status: 'NORMAL' | 'WARNING';
   timestamp: number;
 }
@@ -175,5 +181,22 @@ export interface SyncStats {
   pendingRecords: number;
   successRate: number;         // % bản ghi đã đồng bộ / tổng bản ghi
   avgFlightSeconds: number;
+}
+
+/** Thống kê so sánh gói tin UAV theo từng khu vực */
+export interface UavZonePacketStats {
+  zoneId: number;
+  zoneName: string;
+  totalSessions: number;
+  completedSessions: number;
+  partialSessions: number;
+  failedSessions: number;
+  totalRecords: number;
+  syncedRecords: number;
+  pendingRecords: number;
+  totalBatches: number;
+  successRate: number;
+  avgFlightSeconds: number;
+  latestSyncAt: string | null;
 }
 

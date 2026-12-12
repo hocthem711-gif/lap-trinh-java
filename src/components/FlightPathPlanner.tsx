@@ -1,14 +1,17 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { Fragment, useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import {
   MapContainer,
-  TileLayer,
   Polyline,
   Marker,
   Popup,
   Rectangle,
+  Circle,
+  CircleMarker,
+  Tooltip,
   useMapEvents,
 } from 'react-leaflet';
+import SmartMapTileLayers from './SmartMapTileLayers';
 import L from 'leaflet';
 import {
   MousePointerClick,
@@ -34,10 +37,21 @@ import {
   CheckCircle2,
   Plane,
   LocateFixed,
+  Scaling,
+  ZoomIn,
+  ZoomOut,
+  Plus,
+  Check,
+  Move,
 } from 'lucide-react';
 import type { RootState, AppDispatch } from '../store';
 import { apiRequest } from '../services/api';
 import { loadStoredSessions } from '../services/flightMonitorService';
+import { IOT_VALLEY_SENSOR_COORDS } from '../services/realtimeStream';
+import {
+  SENSOR_COLLECTION_RADIUS_M,
+  analyzeRouteSensorCoverage,
+} from '../services/sensorCoverage';
 import { fetchUAVs } from '../store/slices/deviceSlice';
 import {
   initFlightMonitorData,
@@ -48,6 +62,7 @@ import {
   loadPresetWaypoints,
   loadRouteForUav,
   addWaypoint,
+  insertWaypointAfter,
   removeWaypoint,
   undoLastWaypoint,
   updateWaypoint,
@@ -58,15 +73,22 @@ import {
   setDefaultSpeed,
   setAllAltitude,
   setAllSpeed,
+  updateZoneBounds,
+  scaleZoneBounds,
+  resetZoneBounds,
+  fetchZoneBoundsFromBackend,
+  saveZoneBoundsToBackend,
   selectWaypoints,
   selectTelemetry,
   selectIsDrawingMode,
   selectSelectedWaypointId,
   selectHasOutOfBoundsWaypoints,
   selectMissionPayload,
+  selectZoneBounds,
   WaypointType,
   ZONE_GEOFENCE_BOUNDS,
   PRESET_DEMO_WAYPOINTS,
+  type ZoneGeofenceBound,
 } from '../store/slices/waypointSlice';
 import {
   saveMissionRoute,
@@ -96,12 +118,11 @@ import './FlightPathPlanner.css';
 const MAP_CENTER: [number, number] = [11.9378, 108.4652];
 const MAP_ZOOM = 15;
 
-const ZONE_FLIGHT_AREAS: Record<
+const ZONE_FLIGHT_META: Record<
   number,
   {
     name: string;
     color: string;
-    bounds: [[number, number], [number, number]];
     presetWaypoints: Array<{
       latitude: number;
       longitude: number;
@@ -112,12 +133,8 @@ const ZONE_FLIGHT_AREAS: Record<
   }
 > = {
   1: {
-    name: 'Zone A1 — Khu A Nhà Kính Dâu Tây',
+    name: 'Zone A1 — Khu Vực 1 - Đà Lạt (Lâm Đồng)',
     color: '#10b981',
-    bounds: [
-      [ZONE_GEOFENCE_BOUNDS[1].minLat, ZONE_GEOFENCE_BOUNDS[1].minLng],
-      [ZONE_GEOFENCE_BOUNDS[1].maxLat, ZONE_GEOFENCE_BOUNDS[1].maxLng],
-    ],
     presetWaypoints: [
       { latitude: 11.9389, longitude: 108.4654, altitude: 30, speed: 8, type: WaypointType.TAKEOFF },
       { latitude: 11.9402, longitude: 108.4658, altitude: 50, speed: 10, type: WaypointType.NORMAL },
@@ -126,34 +143,117 @@ const ZONE_FLIGHT_AREAS: Record<
     ],
   },
   2: {
-    name: 'Zone B1 — Khu B Thủy Canh Trung Tâm',
+    name: 'Zone B1 — Khu Vực 2 - Đồng Nai (Đông Nam Bộ)',
     color: '#0ea5e9',
-    bounds: [
-      [ZONE_GEOFENCE_BOUNDS[2].minLat, ZONE_GEOFENCE_BOUNDS[2].minLng],
-      [ZONE_GEOFENCE_BOUNDS[2].maxLat, ZONE_GEOFENCE_BOUNDS[2].maxLng],
-    ],
     presetWaypoints: [
-      { latitude: 11.9374, longitude: 108.4654, altitude: 35, speed: 9, type: WaypointType.TAKEOFF },
-      { latitude: 11.9383, longitude: 108.4658, altitude: 50, speed: 9.5, type: WaypointType.NORMAL },
-      { latitude: 11.9382, longitude: 108.4676, altitude: 50, speed: 9, type: WaypointType.HOVER },
-      { latitude: 11.9373, longitude: 108.4673, altitude: 25, speed: 6, type: WaypointType.LANDING },
+      { latitude: 10.9334, longitude: 107.2319, altitude: 35, speed: 9, type: WaypointType.TAKEOFF },
+      { latitude: 10.9376, longitude: 107.2319, altitude: 50, speed: 9.5, type: WaypointType.NORMAL },
+      { latitude: 10.9376, longitude: 107.2328, altitude: 50, speed: 9, type: WaypointType.HOVER },
+      { latitude: 10.9334, longitude: 107.2328, altitude: 25, speed: 6, type: WaypointType.LANDING },
     ],
   },
   3: {
-    name: 'Zone C1 — Khu C Vườn Cây Ăn Quả',
+    name: 'Zone C1 — Khu Vực 3 - Sơn La (Mộc Châu)',
     color: '#f59e0b',
-    bounds: [
-      [ZONE_GEOFENCE_BOUNDS[3].minLat, ZONE_GEOFENCE_BOUNDS[3].minLng],
-      [ZONE_GEOFENCE_BOUNDS[3].maxLat, ZONE_GEOFENCE_BOUNDS[3].maxLng],
-    ],
     presetWaypoints: [
-      { latitude: 11.9352, longitude: 108.4655, altitude: 30, speed: 7.5, type: WaypointType.TAKEOFF },
-      { latitude: 11.9365, longitude: 108.4659, altitude: 45, speed: 8, type: WaypointType.NORMAL },
-      { latitude: 11.9364, longitude: 108.4678, altitude: 50, speed: 8, type: WaypointType.HOVER },
-      { latitude: 11.9353, longitude: 108.4676, altitude: 25, speed: 5, type: WaypointType.LANDING },
+      { latitude: 20.8300, longitude: 104.6437, altitude: 30, speed: 7.5, type: WaypointType.TAKEOFF },
+      { latitude: 20.8279, longitude: 104.6444, altitude: 45, speed: 8, type: WaypointType.NORMAL },
+      { latitude: 20.8282, longitude: 104.6454, altitude: 50, speed: 8, type: WaypointType.HOVER },
+      { latitude: 20.8302, longitude: 104.6448, altitude: 25, speed: 5, type: WaypointType.LANDING },
     ],
   },
 };
+
+type ZoneBoundsBox = Pick<ZoneGeofenceBound, 'minLat' | 'maxLat' | 'minLng' | 'maxLng'>;
+type ZoneHandleKey = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'center';
+
+const MIN_RESIZE_SPAN_DEG = 0.0005;
+
+function toLeafletBounds(box: ZoneBoundsBox): [[number, number], [number, number]] {
+  return [
+    [box.minLat, box.minLng],
+    [box.maxLat, box.maxLng],
+  ];
+}
+
+function computeZoneDimensions(box: ZoneBoundsBox) {
+  const midLatRad = (((box.minLat + box.maxLat) / 2) * Math.PI) / 180;
+  const heightM = Math.max(0, (box.maxLat - box.minLat) * 111320);
+  const widthM = Math.max(0, (box.maxLng - box.minLng) * 111320 * Math.cos(midLatRad));
+  const areaHa = (widthM * heightM) / 10000;
+  return {
+    widthM: Math.round(widthM),
+    heightM: Math.round(heightM),
+    areaHa,
+  };
+}
+
+const zoneHandleIconCache = new Map<string, L.DivIcon>();
+
+function getZoneHandleIcon(key: ZoneHandleKey, color: string): L.DivIcon {
+  const cacheKey = `${key}-${color}`;
+  const cached = zoneHandleIconCache.get(cacheKey);
+  if (cached) return cached;
+
+  const isCorner = key === 'nw' || key === 'ne' || key === 'se' || key === 'sw';
+  const isCenter = key === 'center';
+  const cursorMap: Record<ZoneHandleKey, string> = {
+    nw: 'nwse-resize',
+    se: 'nwse-resize',
+    ne: 'nesw-resize',
+    sw: 'nesw-resize',
+    n: 'ns-resize',
+    s: 'ns-resize',
+    e: 'ew-resize',
+    w: 'ew-resize',
+    center: 'move',
+  };
+  const size = isCenter ? 26 : isCorner ? 16 : 13;
+  const html = isCenter
+    ? `<div class="zone-handle zone-handle-center" style="border-color:${color};color:${color};cursor:${cursorMap[key]}" title="Kéo để di chuyển toàn bộ vùng bay">✥</div>`
+    : `<div class="zone-handle ${isCorner ? 'zone-handle-corner' : 'zone-handle-edge'}" style="border-color:${color};cursor:${cursorMap[key]}" title="Kéo để mở rộng / thu nhỏ vùng bay"></div>`;
+
+  const icon = L.divIcon({
+    className: '',
+    html,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+  });
+  zoneHandleIconCache.set(cacheKey, icon);
+  return icon;
+}
+
+function applyZoneHandleDrag(
+  base: ZoneBoundsBox,
+  handle: ZoneHandleKey,
+  lat: number,
+  lng: number,
+): ZoneBoundsBox {
+  let { minLat, maxLat, minLng, maxLng } = base;
+  if (handle === 'center') {
+    const halfLat = (maxLat - minLat) / 2;
+    const halfLng = (maxLng - minLng) / 2;
+    return {
+      minLat: lat - halfLat,
+      maxLat: lat + halfLat,
+      minLng: lng - halfLng,
+      maxLng: lng + halfLng,
+    };
+  }
+  if (handle.includes('n')) {
+    maxLat = Math.max(lat, minLat + MIN_RESIZE_SPAN_DEG);
+  }
+  if (handle.includes('s')) {
+    minLat = Math.min(lat, maxLat - MIN_RESIZE_SPAN_DEG);
+  }
+  if (handle.includes('e')) {
+    maxLng = Math.max(lng, minLng + MIN_RESIZE_SPAN_DEG);
+  }
+  if (handle.includes('w')) {
+    minLng = Math.min(lng, maxLng - MIN_RESIZE_SPAN_DEG);
+  }
+  return { minLat, maxLat, minLng, maxLng };
+}
 
 const WAYPOINT_TYPE_LABELS: Record<WaypointType, string> = {
   TAKEOFF: '🛫 Cất cánh (TAKEOFF)',
@@ -239,31 +339,44 @@ export default function FlightPathPlanner() {
   const missionName = useSelector((state: RootState) => state.waypoint.missionName);
   const uavId = useSelector((state: RootState) => state.waypoint.uavId);
   const zoneId = useSelector((state: RootState) => state.waypoint.zoneId);
+  const zoneBounds = useSelector(selectZoneBounds);
   const missionStatus = useSelector((state: RootState) => state.mission.status);
   const deviceUavs = useSelector((state: RootState) => state.device.uavs);
   const monitorSessions = useSelector((state: RootState) => state.flightMonitor.sessions);
 
+  const getZoneBoundBox = useCallback(
+    (zId: number): ZoneGeofenceBound =>
+      zoneBounds[zId] ?? ZONE_GEOFENCE_BOUNDS[zId] ?? ZONE_GEOFENCE_BOUNDS[1],
+    [zoneBounds],
+  );
+
   const uavOptions = useMemo(() => {
     const baseFleet = [
-      { id: 'UAV-001', name: 'UAV Trinh sát 01', model: 'DJI Matrice 300 RTK' },
-      { id: 'UAV-002', name: 'UAV Giám sát 02', model: 'DJI Matrice 30T' },
-      { id: 'UAV-003', name: 'UAV Tuần tra 03', model: 'Autel EVO II Dual 640T' },
+      { id: 'UAV-ALPHA-01', name: 'UAV Thu Thập Alpha 01', model: 'DJI Matrice 300 RTK' },
+      { id: 'UAV-BETA-02', name: 'UAV Thu Thập Beta 02', model: 'DJI Agras T30' },
+      { id: 'UAV-GAMMA-03', name: 'UAV Thu Thập Gamma 03', model: 'DJI Mavic 3 Multispectral' },
     ];
-    const seen = new Set(baseFleet.map((u) => u.id));
-    const extras = deviceUavs
-      .filter((u) => !seen.has(u.id) && u.id !== 'UAV-004')
-      .map((u) => ({ id: u.id, name: u.name, model: u.model }));
-    return [...baseFleet, ...extras];
+    if (deviceUavs.length > 0) {
+      return deviceUavs.map((u) => ({ id: u.id, name: u.name, model: u.model }));
+    }
+    return baseFleet;
   }, [deviceUavs]);
 
   const loadUavCurrentRoute = useCallback(
     (rawTargetUavId: string, mapInstance: L.Map | null) => {
-      const targetUavId = rawTargetUavId === 'UAV-004' ? 'UAV-001' : rawTargetUavId;
+      const legacyAliasMap: Record<string, string> = {
+        'UAV-001': 'UAV-ALPHA-01',
+        'UAV-004': 'UAV-ALPHA-01',
+        'UAV-002': 'UAV-BETA-02',
+        'UAV-003': 'UAV-GAMMA-03',
+      };
+      const targetUavId = legacyAliasMap[rawTargetUavId.toUpperCase()] ?? rawTargetUavId;
       const hasStaleSession = monitorSessions.some(
         (s) =>
           s.uavId === 'UAV-004' ||
           s.zoneId > 3 ||
-          s.waypoints.some((w) => w.longitude < 108.4645),
+          (s.zoneId === 2 && s.latitude > 11.5) ||
+          (s.zoneId === 3 && s.latitude < 15.0),
       );
       if (hasStaleSession) {
         dispatch(initFlightMonitorData());
@@ -303,8 +416,8 @@ export default function FlightPathPlanner() {
         dispatch(setStatus(mappedStatus));
 
         if (mapInstance && mappedWaypoints.length >= 1) {
-          const zoneArea = ZONE_FLIGHT_AREAS[matched.zoneId] ?? ZONE_FLIGHT_AREAS[1];
-          const bounds = L.latLngBounds(zoneArea.bounds);
+          const zBox = getZoneBoundBox(matched.zoneId);
+          const bounds = L.latLngBounds(toLeafletBounds(zBox));
           mappedWaypoints.forEach((w) => bounds.extend([w.latitude, w.longitude]));
           mapInstance.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
         }
@@ -320,19 +433,25 @@ export default function FlightPathPlanner() {
         dispatch(setStatus(MissionStatus.STANDBY));
       }
     },
-    [dispatch, monitorSessions],
+    [dispatch, monitorSessions, getZoneBoundBox],
   );
 
   useEffect(() => {
     if (deviceUavs.length === 0) {
       dispatch(fetchUAVs());
     }
+    dispatch(fetchZoneBoundsFromBackend());
   }, [dispatch, deviceUavs.length]);
 
   const [showJsonModal, setShowJsonModal] = useState(false);
   const [copied, setCopied] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveTone, setSaveTone] = useState<'success' | 'warning' | 'error'>('success');
+  const [saveBtnState, setSaveBtnState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [mapRef, setMapRef] = useState<L.Map | null>(null);
+  const [isEditingZone, setIsEditingZone] = useState(false);
+  const [draftZoneBounds, setDraftZoneBounds] = useState<ZoneBoundsBox | null>(null);
+  const dragOriginBoundsRef = useRef<ZoneBoundsBox | null>(null);
   const [defaultAltDraft, setDefaultAltDraft] = useState<string | null>(null);
   const [defaultSpeedDraft, setDefaultSpeedDraft] = useState<string | null>(null);
   const [wpEditDraft, setWpEditDraft] = useState<{
@@ -342,21 +461,28 @@ export default function FlightPathPlanner() {
   } | null>(null);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveBtnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didInitialRouteLoadRef = useRef(false);
 
-  // Tự động nạp lộ trình bay hiện tại của UAV đang chọn ngay khi mở trang Lộ trình bay
+  // Tự động nạp lộ trình bay hiện tại của UAV đang chọn ngay khi mở trang Lộ trình bay (nếu chưa có lộ trình đang soạn)
   useEffect(() => {
     if (!mapRef || didInitialRouteLoadRef.current) return;
     didInitialRouteLoadRef.current = true;
-    if (!isDrawing) {
+    if (!isDrawing && waypoints.length === 0) {
       loadUavCurrentRoute(uavId, mapRef);
+    } else if (waypoints.length > 0) {
+      const zBox = getZoneBoundBox(zoneId);
+      const bounds = L.latLngBounds(toLeafletBounds(zBox));
+      waypoints.forEach((w) => bounds.extend([w.latitude, w.longitude]));
+      mapRef.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
     }
-  }, [mapRef, isDrawing, uavId, loadUavCurrentRoute]);
+  }, [mapRef, isDrawing, uavId, zoneId, waypoints, loadUavCurrentRoute, getZoneBoundBox]);
 
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (saveBtnTimerRef.current) clearTimeout(saveBtnTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
@@ -417,33 +543,52 @@ export default function FlightPathPlanner() {
     [waypoints],
   );
 
-  const activeZoneLabel = ZONE_GEOFENCE_BOUNDS[zoneId]?.code ?? 'Zone A1';
+  const activeZoneLabel = zoneBounds[zoneId]?.code ?? ZONE_GEOFENCE_BOUNDS[zoneId]?.code ?? 'Zone A1';
+  const activeZoneMeta = ZONE_FLIGHT_META[zoneId] ?? ZONE_FLIGHT_META[1];
+  const activeZoneBound = draftZoneBounds ?? getZoneBoundBox(zoneId);
+  const activeZoneDimensions = useMemo(
+    () => computeZoneDimensions(activeZoneBound),
+    [activeZoneBound],
+  );
   const oobPointLabels = useMemo(
     () => waypoints.filter((w) => w.isOutOfBounds).map((w) => `#${w.order}`).join(', '),
     [waypoints],
+  );
+  const sensorCoverage = useMemo(
+    () => analyzeRouteSensorCoverage(waypoints, zoneId, SENSOR_COLLECTION_RADIUS_M),
+    [waypoints, zoneId],
+  );
+  const missedSensorSummary = useMemo(
+    () =>
+      sensorCoverage.missedSensors
+        .map((s) => (Number.isFinite(s.minDistanceM) ? `${s.code} (cách ${s.minDistanceM}m)` : s.code))
+        .join(', '),
+    [sensorCoverage],
   );
 
   // Fit all waypoints & active flight zone frame in view
   const fitBounds = useCallback(() => {
     if (!mapRef) return;
-    const zoneArea = ZONE_FLIGHT_AREAS[zoneId] ?? ZONE_FLIGHT_AREAS[1];
-    const bounds = L.latLngBounds(zoneArea.bounds);
+    const zBox = getZoneBoundBox(zoneId);
+    const bounds = L.latLngBounds(toLeafletBounds(zBox));
     waypoints.forEach((wp) => bounds.extend([wp.latitude, wp.longitude]));
     mapRef.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
-  }, [mapRef, zoneId, waypoints]);
+  }, [mapRef, zoneId, waypoints, getZoneBoundBox]);
 
   // Quay nhanh bản đồ về vùng trang trại Đà Lạt đang theo dõi (kể cả khi chưa vẽ waypoint)
   const handleRecenterFarm = useCallback(() => {
     if (!mapRef) return;
-    const zoneArea = ZONE_FLIGHT_AREAS[zoneId] ?? ZONE_FLIGHT_AREAS[1];
-    const bounds = L.latLngBounds(zoneArea.bounds);
+    const zBox = getZoneBoundBox(zoneId);
+    const bounds = L.latLngBounds(toLeafletBounds(zBox));
     waypoints.forEach((wp) => bounds.extend([wp.latitude, wp.longitude]));
     mapRef.flyToBounds(bounds, { padding: [45, 45], maxZoom: 16, duration: 0.9 });
-  }, [mapRef, zoneId, waypoints]);
+  }, [mapRef, zoneId, waypoints, getZoneBoundBox]);
 
   const applyZonePresetToMap = useCallback(
     (targetZoneId: number) => {
-      const zoneCfg = ZONE_FLIGHT_AREAS[targetZoneId] ?? ZONE_FLIGHT_AREAS[1];
+      const zoneCfg = ZONE_FLIGHT_META[targetZoneId] ?? ZONE_FLIGHT_META[1];
+      const zBox = getZoneBoundBox(targetZoneId);
+      setDraftZoneBounds(null);
       dispatch(
         loadRouteForUav({
           uavId,
@@ -453,16 +598,16 @@ export default function FlightPathPlanner() {
         }),
       );
       if (mapRef) {
-        const bounds = L.latLngBounds(zoneCfg.bounds);
+        const bounds = L.latLngBounds(toLeafletBounds(zBox));
         mapRef.fitBounds(bounds, { padding: [45, 45], maxZoom: 16 });
       }
     },
-    [dispatch, uavId, mapRef],
+    [dispatch, uavId, mapRef, getZoneBoundBox],
   );
 
   // Load Preset Demo Route theo đúng Zone đang chọn
   const handleLoadPreset = useCallback(() => {
-    const zoneCfg = ZONE_FLIGHT_AREAS[zoneId];
+    const zoneCfg = ZONE_FLIGHT_META[zoneId];
     if (zoneCfg) {
       applyZonePresetToMap(zoneId);
       return;
@@ -475,6 +620,47 @@ export default function FlightPathPlanner() {
       mapRef.fitBounds(bounds, { padding: [60, 60] });
     }
   }, [zoneId, applyZonePresetToMap, dispatch, mapRef]);
+
+  const toggleDrawingMode = useCallback(() => {
+    const next = !isDrawing;
+    if (next) {
+      setIsEditingZone(false);
+      setDraftZoneBounds(null);
+      mapRef?.closePopup();
+    }
+    dispatch(setDrawingMode(next));
+  }, [dispatch, isDrawing, mapRef]);
+
+  const toggleZoneEditingMode = useCallback(() => {
+    setIsEditingZone((prev) => {
+      const next = !prev;
+      if (next) {
+        if (isDrawing) dispatch(setDrawingMode(false));
+        mapRef?.closePopup();
+      } else {
+        setDraftZoneBounds(null);
+      }
+      return next;
+    });
+  }, [dispatch, isDrawing, mapRef]);
+
+  const zoneHandles = useMemo(() => {
+    if (!isEditingZone) return [];
+    const { minLat, maxLat, minLng, maxLng } = activeZoneBound;
+    const midLat = (minLat + maxLat) / 2;
+    const midLng = (minLng + maxLng) / 2;
+    return [
+      { key: 'nw' as ZoneHandleKey, pos: [maxLat, minLng] as [number, number] },
+      { key: 'n' as ZoneHandleKey, pos: [maxLat, midLng] as [number, number] },
+      { key: 'ne' as ZoneHandleKey, pos: [maxLat, maxLng] as [number, number] },
+      { key: 'e' as ZoneHandleKey, pos: [midLat, maxLng] as [number, number] },
+      { key: 'se' as ZoneHandleKey, pos: [minLat, maxLng] as [number, number] },
+      { key: 's' as ZoneHandleKey, pos: [minLat, midLng] as [number, number] },
+      { key: 'sw' as ZoneHandleKey, pos: [minLat, minLng] as [number, number] },
+      { key: 'w' as ZoneHandleKey, pos: [midLat, minLng] as [number, number] },
+      { key: 'center' as ZoneHandleKey, pos: [midLat, midLng] as [number, number] },
+    ];
+  }, [isEditingZone, activeZoneBound]);
 
   // Handle marker drag end
   const handleDragEnd = useCallback((waypointId: number, e: L.DragEndEvent) => {
@@ -523,18 +709,51 @@ export default function FlightPathPlanner() {
     [dispatch, uavId, uavOptions, waypoints, zoneId, telemetry],
   );
 
-  // Save mission (Hybrid: gửi POST /api/v1/missions lên Backend + đồng bộ sang Giám sát Chuyến bay)
-  const handleSaveMission = useCallback(async () => {
-    if (waypoints.length < 2) return;
-    if (hasOOB) {
-      setSaveMessage(
-        `⚠ Không thể lưu lộ trình: Điểm ${oobPointLabels} đang nằm ngoài khung bay an toàn của ${activeZoneLabel}! Hãy kéo điểm đỏ vào lại trong khung.`,
-      );
+  const showFeedbackBanner = useCallback(
+    (msg: string, tone: 'success' | 'warning' | 'error' = 'success', durationMs = 5500) => {
+      setSaveTone(tone);
+      setSaveMessage(msg);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(() => setSaveMessage(null), 4500);
+      saveTimerRef.current = setTimeout(() => setSaveMessage(null), durationMs);
+    },
+    [],
+  );
+
+  // Save mission (Hybrid: lưu tức thì Local/Redux + gửi POST /api/v1/missions lên Backend với timeout nhanh)
+  const handleSaveMission = useCallback(async () => {
+    if (waypoints.length < 2) {
+      showFeedbackBanner(
+        '⚠ Cần ít nhất 2 điểm Waypoint trên bản đồ để lưu lộ trình bay!',
+        'error',
+      );
       return;
     }
-    const resolvedName = missionName || `Mission ${new Date().toLocaleDateString('vi-VN')}`;
+    if (hasOOB) {
+      showFeedbackBanner(
+        `⚠ Không thể lưu lộ trình: Điểm ${oobPointLabels} đang nằm ngoài khung bay an toàn của ${activeZoneLabel}! Hãy kéo điểm đỏ vào lại trong khung màu.`,
+        'error',
+      );
+      return;
+    }
+    if (!sensorCoverage.allCovered) {
+      showFeedbackBanner(
+        `⚠ Lỗi lộ trình: Lộ trình hiện tại nếu bay sẽ bị mất gói tin! UAV phải bay vào tất cả ${sensorCoverage.totalSensors} vòng tròn cảm biến (${SENSOR_COLLECTION_RADIUS_M}m). Còn thiếu: ${missedSensorSummary}`,
+        'error',
+        7500,
+      );
+      return;
+    }
+
+    commitDefaultAltitude();
+    commitDefaultSpeed();
+    if (isDrawing) {
+      dispatch(setDrawingMode(false));
+    }
+
+    setSaveBtnState('saving');
+    const resolvedName = (missionName || '').trim() || `Mission ${new Date().toLocaleDateString('vi-VN')}`;
+
+    // 1. Lưu ngay lập tức vào Redux + Giám sát Chuyến bay + localStorage (không chờ mạng)
     dispatch(saveMissionRoute({
       missionName: resolvedName,
       waypointCount: waypoints.length,
@@ -544,46 +763,78 @@ export default function FlightPathPlanner() {
       createdAt: new Date().toISOString(),
       waypointsJson: JSON.stringify(missionPayload),
     }));
+    pushRouteToFlightMonitor(resolvedName);
 
+      // 2. Đồng bộ lên Backend Spring Boot (timeout 2.2s để không bị đơ nút khi Backend tắt)
+    dispatch(saveZoneBoundsToBackend(zoneId));
     let syncedBackend = false;
-    let createdMissionId: number | undefined;
+    let backendRejectReason: string | null = null;
     try {
-      const res = await apiRequest<{ id?: number }>('/missions', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...missionPayload,
-          name: resolvedName,
-          missionName: resolvedName,
-        }),
-      });
-      syncedBackend = true;
-      if (typeof res.data?.id === 'number') {
-        createdMissionId = res.data.id;
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 2200);
+      try {
+        const res = await apiRequest<{ id?: number }>('/missions', {
+          method: 'POST',
+          signal: controller.signal,
+          body: JSON.stringify({
+            ...missionPayload,
+            name: resolvedName,
+            missionName: resolvedName,
+          }),
+        });
+        syncedBackend = true;
+        if (typeof res.data?.id === 'number') {
+          pushRouteToFlightMonitor(resolvedName, res.data.id);
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
       }
-    } catch {
-      // Hybrid fallback khi Backend chưa bật
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      // Phân biệt lỗi nghiệp vụ HTTP từ Backend với lỗi mất mạng / Backend tắt
+      if (msg && !msg.includes('Failed to fetch') && !msg.includes('aborted') && !msg.includes('NetworkError')) {
+        backendRejectReason = msg;
+      }
     }
 
-    pushRouteToFlightMonitor(resolvedName, createdMissionId);
+    setSaveBtnState('saved');
+    if (saveBtnTimerRef.current) clearTimeout(saveBtnTimerRef.current);
+    saveBtnTimerRef.current = setTimeout(() => setSaveBtnState('idle'), 3000);
 
-    setSaveMessage(
-      syncedBackend
-        ? `Đã lưu & đồng bộ lộ trình "${resolvedName}" cho ${uavId} sang Giám sát & Backend (${waypoints.length} WP · ${telemetry.totalDistanceM}m)`
-        : `Đã lưu & đồng bộ lộ trình "${resolvedName}" cho ${uavId} sang Giám sát (${waypoints.length} WP · ${telemetry.totalDistanceM}m)`,
-    );
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => setSaveMessage(null), 4000);
+    if (syncedBackend) {
+      showFeedbackBanner(
+        `Đã lưu Mission "${resolvedName}" lên Máy chủ & Giám sát Chuyến bay (${uavId} · ${waypoints.length} WP · ${Math.round(telemetry.totalDistanceM)}m)`,
+        'success',
+      );
+    } else if (backendRejectReason) {
+      showFeedbackBanner(
+        `Đã lưu cục bộ sang Giám sát (${waypoints.length} WP), nhưng Backend từ chối: ${backendRejectReason}`,
+        'warning',
+      );
+    } else {
+      showFeedbackBanner(
+        `Đã lưu Mission "${resolvedName}" cục bộ & đồng bộ sang Giám sát Chuyến bay (${uavId} · ${waypoints.length} WP · Chế độ Offline khi Backend chưa bật)`,
+        'success',
+      );
+    }
   }, [
     dispatch,
-    waypoints,
+    waypoints.length,
     hasOOB,
     oobPointLabels,
     activeZoneLabel,
+    sensorCoverage.allCovered,
+    sensorCoverage.totalSensors,
+    missedSensorSummary,
+    commitDefaultAltitude,
+    commitDefaultSpeed,
+    isDrawing,
     telemetry,
     missionPayload,
     missionName,
     uavId,
     pushRouteToFlightMonitor,
+    showFeedbackBanner,
   ]);
 
   // Copy JSON (an toàn với try/catch & cleanup timer)
@@ -603,7 +854,7 @@ export default function FlightPathPlanner() {
   return (
     <div className="flight-planner">
       {/* ==================== MAP ==================== */}
-      <div className="flight-map-container">
+      <div className={`flight-map-container${isDrawing ? ' is-drawing' : ''}${isEditingZone ? ' is-editing-zone' : ''}`}>
         <MapContainer
           center={MAP_CENTER}
           zoom={MAP_ZOOM}
@@ -611,38 +862,130 @@ export default function FlightPathPlanner() {
           ref={setMapRef}
           style={{ height: '100%', width: '100%' }}
         >
-          <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          />
+          <SmartMapTileLayers />
 
           <MapClickHandler />
 
-          {/* Ranh giới 4 khung bay phân khu canh tác (Zone A1, B1, C1, D1) */}
-          {Object.entries(ZONE_FLIGHT_AREAS).map(([idStr, area]) => {
+          {/* Ranh giới 3 khung bay phân khu canh tác (interactive=false để không chặn thao tác vẽ điểm bên trong khung) */}
+          {Object.entries(ZONE_FLIGHT_META).map(([idStr, meta]) => {
             const zNum = Number(idStr);
             const isActiveZone = zNum === zoneId;
-            const zoneBorderColor = isActiveZone && hasOOB ? '#ef4444' : area.color;
+            const zBox = isActiveZone ? activeZoneBound : getZoneBoundBox(zNum);
+            const zoneBorderColor = isActiveZone && hasOOB ? '#ef4444' : meta.color;
             return (
               <Rectangle
                 key={zNum}
-                bounds={area.bounds}
+                bounds={toLeafletBounds(zBox)}
+                interactive={false}
                 pathOptions={{
                   color: zoneBorderColor,
-                  weight: isActiveZone ? 3 : 1.3,
-                  dashArray: isActiveZone ? (hasOOB ? '8 5' : undefined) : '5 5',
+                  weight: isActiveZone ? (isEditingZone ? 3.5 : 3) : 1.5,
+                  dashArray: isActiveZone
+                    ? hasOOB || isEditingZone
+                      ? '8 5'
+                      : undefined
+                    : '5 5',
                   fillColor: zoneBorderColor,
-                  fillOpacity: isActiveZone ? 0.14 : 0.03,
+                  fillOpacity: isActiveZone ? (isEditingZone ? 0.22 : 0.16) : 0.05,
                 }}
-              >
-                <Popup>
-                  <strong>{area.name}</strong>
-                  <br />
-                  {isActiveZone
-                    ? 'Khung bay an toàn đang kích hoạt (Kéo điểm ra ngoài khung sẽ bật cảnh báo đỏ)'
-                    : 'Phân khu bay lân cận'}
-                </Popup>
-              </Rectangle>
+              />
+            );
+          })}
+
+          {/* 9 điểm nắm kéo mở rộng / thu nhỏ / dời vùng bay khi bật chế độ chỉnh vùng */}
+          {isEditingZone &&
+            zoneHandles.map((handle) => (
+              <Marker
+                key={`zone-handle-${zoneId}-${handle.key}`}
+                position={handle.pos}
+                icon={getZoneHandleIcon(handle.key, activeZoneMeta.color)}
+                draggable={true}
+                zIndexOffset={900}
+                eventHandlers={{
+                  dragstart: () => {
+                    dragOriginBoundsRef.current = { ...activeZoneBound };
+                  },
+                  drag: (e) => {
+                    const base = dragOriginBoundsRef.current ?? activeZoneBound;
+                    const pos = e.target.getLatLng();
+                    const nextBox = applyZoneHandleDrag(base, handle.key, pos.lat, pos.lng);
+                    setDraftZoneBounds(nextBox);
+                  },
+                  dragend: (e) => {
+                    const base = dragOriginBoundsRef.current ?? activeZoneBound;
+                    const pos = e.target.getLatLng();
+                    const nextBox = applyZoneHandleDrag(base, handle.key, pos.lat, pos.lng);
+                    dragOriginBoundsRef.current = null;
+                    setDraftZoneBounds(null);
+                    dispatch(
+                      updateZoneBounds({
+                        zoneId,
+                        ...nextBox,
+                      }),
+                    );
+                    dispatch(saveZoneBoundsToBackend(zoneId));
+                  },
+                }}
+              />
+            ))}
+
+          {/* Vòng tròn vùng thu gói tin vô tuyến quanh từng cảm biến + điểm cảm biến IoT */}
+          {Object.entries(IOT_VALLEY_SENSOR_COORDS).map(([code, coord]) => {
+            const zoneColor = ZONE_FLIGHT_META[coord.zoneId]?.color ?? '#10b981';
+            const isActiveSensorZone = coord.zoneId === zoneId;
+            const cov = isActiveSensorZone ? sensorCoverage.byCode[code] : undefined;
+            const hasRoute = waypoints.length >= 1;
+            const isMissed = Boolean(isActiveSensorZone && hasRoute && cov && !cov.isCovered);
+            const isCovered = Boolean(isActiveSensorZone && hasRoute && cov?.isCovered);
+            const circleColor = isMissed
+              ? '#ef4444'
+              : isCovered
+                ? '#10b981'
+                : isActiveSensorZone
+                  ? zoneColor
+                  : '#94a3b8';
+            const markerFill = isMissed ? '#ef4444' : isCovered ? '#10b981' : zoneColor;
+            return (
+              <Fragment key={code}>
+                <Circle
+                  center={[coord.lat, coord.lng]}
+                  radius={SENSOR_COLLECTION_RADIUS_M}
+                  interactive={false}
+                  pathOptions={{
+                    color: circleColor,
+                    weight: isActiveSensorZone ? (isMissed ? 2 : 1.75) : 1,
+                    opacity: isActiveSensorZone ? 0.85 : 0.28,
+                    dashArray: isCovered ? undefined : '5 4',
+                    fillColor: circleColor,
+                    fillOpacity: isActiveSensorZone ? (isMissed ? 0.16 : isCovered ? 0.12 : 0.08) : 0.03,
+                  }}
+                />
+                <CircleMarker
+                  center={[coord.lat, coord.lng]}
+                  radius={isActiveSensorZone ? 6 : 5}
+                  interactive={!isDrawing && !isEditingZone}
+                  pathOptions={{
+                    color: '#ffffff',
+                    weight: 1.5,
+                    fillColor: markerFill,
+                    fillOpacity: isActiveSensorZone ? 0.95 : 0.75,
+                  }}
+                >
+                  <Tooltip direction="top" offset={[0, -6]}>
+                    <span>
+                      <strong>{code}</strong> · Vùng thu {SENSOR_COLLECTION_RADIUS_M}m
+                      {isActiveSensorZone && hasRoute && cov && (
+                        <>
+                          {' — '}
+                          {cov.isCovered
+                            ? `✓ Đã phủ (${cov.minDistanceM}m)`
+                            : `⚠ Chưa bay vào (cách ${cov.minDistanceM}m · mất gói tin)`}
+                        </>
+                      )}
+                    </span>
+                  </Tooltip>
+                </CircleMarker>
+              </Fragment>
             );
           })}
 
@@ -650,6 +993,7 @@ export default function FlightPathPlanner() {
           {polylinePositions.length >= 2 && (
             <Polyline
               positions={polylinePositions}
+              interactive={false}
               pathOptions={{
                 color: '#3b82f6',
                 weight: 3,
@@ -668,26 +1012,55 @@ export default function FlightPathPlanner() {
               draggable={true}
               eventHandlers={{
                 click: () => dispatch(selectWaypoint(wp.id)),
+                contextmenu: (e) => {
+                  L.DomEvent.stopPropagation(e);
+                  e.originalEvent.preventDefault();
+                  dispatch(removeWaypoint(wp.id));
+                },
                 dragend: (e) => handleDragEnd(wp.id, e),
               }}
             >
               <Popup className="wp-popup">
-                <div>
-                  <strong>Waypoint #{wp.order} ({wp.type})</strong>
-                  <br />
-                  Lat: {wp.latitude.toFixed(6)}
-                  <br />
-                  Lng: {wp.longitude.toFixed(6)}
-                  <br />
-                  Cao độ: {wp.altitude}m | Tốc độ: {wp.speed}m/s
+                <div className="wp-popup-card" onClick={(e) => e.stopPropagation()}>
+                  <div className="wp-popup-header">
+                    <strong>Điểm bay #{wp.order}</strong>
+                    <span className="wp-popup-type">{wp.type}</span>
+                  </div>
+                  <div className="wp-popup-meta">
+                    <div>
+                      {wp.latitude.toFixed(5)}, {wp.longitude.toFixed(5)}
+                    </div>
+                    <div>
+                      Cao độ: <strong>{wp.altitude}m</strong> · Tốc độ: <strong>{wp.speed}m/s</strong>
+                    </div>
+                  </div>
                   {wp.isOutOfBounds && (
-                    <>
-                      <br />
-                      <span style={{ color: '#dc2626', fontWeight: 700 }}>
-                        ⚠ Vượt ra ngoài khung bay {activeZoneLabel}!
-                      </span>
-                    </>
+                    <div className="wp-popup-oob">
+                      ⚠ Ngoài khung bay {activeZoneLabel} — kéo vào trong hoặc mở rộng vùng bay!
+                    </div>
                   )}
+                  <div className="wp-popup-actions">
+                    <button
+                      type="button"
+                      className="wp-popup-btn insert"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        dispatch(insertWaypointAfter(wp.id));
+                      }}
+                    >
+                      <Plus size={13} /> Chèn điểm sau
+                    </button>
+                    <button
+                      type="button"
+                      className="wp-popup-btn delete"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        dispatch(removeWaypoint(wp.id));
+                      }}
+                    >
+                      <Trash2 size={13} /> Xóa #{wp.order}
+                    </button>
+                  </div>
                 </div>
               </Popup>
             </Marker>
@@ -699,7 +1072,7 @@ export default function FlightPathPlanner() {
           <button
             type="button"
             className={isDrawing ? 'active-draw' : ''}
-            onClick={() => dispatch(setDrawingMode(!isDrawing))}
+            onClick={toggleDrawingMode}
           >
             <MousePointerClick size={15} />
             {isDrawing ? 'Đang vẽ...' : 'Vẽ điểm'}
@@ -707,12 +1080,22 @@ export default function FlightPathPlanner() {
 
           <button
             type="button"
+            className={isEditingZone ? 'active-zone-edit' : 'zone-edit-btn'}
+            onClick={toggleZoneEditingMode}
+            title="Mở rộng, thu nhỏ hoặc di chuyển khung vùng bay"
+          >
+            <Scaling size={15} />
+            {isEditingZone ? 'Đang chỉnh vùng' : 'Mở rộng / Thu nhỏ vùng'}
+          </button>
+
+          <button
+            type="button"
             className="preset-btn"
             onClick={handleLoadPreset}
-            title="Nạp lộ trình bay mẫu 4 điểm tại Khu A"
+            title="Nạp lộ trình bay mẫu tại phân khu đang chọn"
           >
             <Sparkles size={15} />
-            Nạp lộ trình mẫu (Preset Demo)
+            Nạp lộ trình mẫu
           </button>
 
           <button
@@ -737,11 +1120,103 @@ export default function FlightPathPlanner() {
           <button
             type="button"
             onClick={fitBounds}
-            disabled={waypoints.length === 0}
           >
             <Maximize2 size={15} />
             Fit View
           </button>
+        </div>
+
+        {/* Drawing mode helper pill */}
+        {isDrawing && (
+          <div className="map-mode-banner draw-banner">
+            <MousePointerClick size={15} />
+            <span>
+              Đang vẽ: Click lên bản đồ để thêm điểm <strong>#{waypoints.length + 1}</strong> · Click điểm để sửa/xóa · Chuột phải vào điểm để xóa nhanh
+            </span>
+            <button type="button" className="mode-done-btn" onClick={toggleDrawingMode}>
+              <Check size={13} /> Xong
+            </button>
+          </div>
+        )}
+
+        {/* Zone resize helper bar */}
+        {isEditingZone && (
+          <div className="map-mode-banner zone-banner">
+            <div className="zone-banner-info">
+              <Move size={15} />
+              <span>
+                <strong>{activeZoneLabel}</strong> · {activeZoneDimensions.widthM}m × {activeZoneDimensions.heightM}m (~{activeZoneDimensions.areaHa.toFixed(1)} ha) — Kéo 8 điểm trên viền hoặc tâm (✥)
+              </span>
+            </div>
+            <div className="zone-banner-actions">
+              <button
+                type="button"
+                onClick={() => {
+                  dispatch(scaleZoneBounds({ zoneId, factor: 0.8 }));
+                  dispatch(saveZoneBoundsToBackend(zoneId));
+                }}
+                title="Thu nhỏ vùng bay -20%"
+              >
+                <ZoomOut size={13} /> Thu nhỏ -20%
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  dispatch(scaleZoneBounds({ zoneId, factor: 1.25 }));
+                  dispatch(saveZoneBoundsToBackend(zoneId));
+                }}
+                title="Mở rộng vùng bay +25%"
+              >
+                <ZoomIn size={13} /> Mở rộng +25%
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  dispatch(scaleZoneBounds({ zoneId, factor: 1.5 }));
+                  dispatch(saveZoneBoundsToBackend(zoneId));
+                }}
+                title="Mở rộng vùng bay +50%"
+              >
+                <Maximize2 size={13} /> +50%
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  dispatch(resetZoneBounds(zoneId));
+                  dispatch(saveZoneBoundsToBackend(zoneId));
+                }}
+                title="Khôi phục kích thước mặc định"
+              >
+                <RotateCcw size={13} /> Mặc định
+              </button>
+              <button type="button" className="mode-done-btn" onClick={toggleZoneEditingMode}>
+                <Check size={13} /> Xong
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Thanh chuyển nhanh giữa 3 khu vực bay (Đà Lạt, Đồng Nai, Sơn La) */}
+        <div className="planner-zone-switcher">
+          {[
+            { id: 1, shortLabel: 'Zone A1 · Đà Lạt', color: '#10b981' },
+            { id: 2, shortLabel: 'Zone B1 · Đồng Nai', color: '#0ea5e9' },
+            { id: 3, shortLabel: 'Zone C1 · Sơn La', color: '#f59e0b' },
+          ].map((item) => {
+            const active = zoneId === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`planner-zone-pill${active ? ' active' : ''}`}
+                style={active ? { borderColor: item.color, boxShadow: `0 0 0 1px ${item.color}55` } : undefined}
+                onClick={() => applyZonePresetToMap(item.id)}
+              >
+                <span className="zone-dot" style={{ background: item.color }} />
+                <span>{item.shortLabel}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Nút quay nhanh về trang trại đang theo dõi */}
@@ -757,19 +1232,28 @@ export default function FlightPathPlanner() {
 
         {/* Save confirmation banner */}
         {saveMessage && (
-          <div className="mission-save-banner">
-            <CheckCircle2 size={16} />
-            {saveMessage}
+          <div className={`mission-save-banner ${saveTone}`}>
+            {saveTone === 'success' ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+            <span>{saveMessage}</span>
           </div>
         )}
 
-        {/* Geofence warning */}
-        {hasOOB && (
+        {/* Geofence & Packet-loss warning */}
+        {(hasOOB || (waypoints.length >= 2 && !sensorCoverage.allCovered)) && (
           <div className="geofence-warning">
             <AlertTriangle size={17} />
             <span>
-              Cảnh báo vượt khung bay: Điểm <strong>{oobPointLabels}</strong> đang nằm ngoài khung cho phép của{' '}
-              <strong>{activeZoneLabel}</strong>! Hãy kéo điểm đỏ vào lại trong khung màu.
+              {hasOOB ? (
+                <>
+                  Cảnh báo vượt khung bay: Điểm <strong>{oobPointLabels}</strong> đang nằm ngoài khung cho phép của{' '}
+                  <strong>{activeZoneLabel}</strong>! Hãy kéo điểm đỏ vào lại trong khung màu.
+                </>
+              ) : (
+                <>
+                  Lộ trình hiện tại nếu bay sẽ bị <strong>mất gói tin</strong> ({sensorCoverage.coveredSensors.length}/{sensorCoverage.totalSensors} vòng cảm biến {SENSOR_COLLECTION_RADIUS_M}m). Còn thiếu:{' '}
+                  <strong>{missedSensorSummary}</strong>.
+                </>
+              )}
             </span>
           </div>
         )}
@@ -853,14 +1337,66 @@ export default function FlightPathPlanner() {
               </select>
               <select
                 className="config-select-input"
-                style={{ flexShrink: 0, width: 92 }}
+                style={{ flexShrink: 0, width: 132 }}
                 value={zoneId}
                 onChange={(e) => applyZonePresetToMap(Number(e.target.value))}
               >
-                <option value={1}>Zone A1</option>
-                <option value={2}>Zone B1</option>
-                <option value={3}>Zone C1</option>
+                <option value={1}>Zone A1 - Đà Lạt</option>
+                <option value={2}>Zone B1 - Đồng Nai</option>
+                <option value={3}>Zone C1 - Sơn La</option>
               </select>
+            </div>
+          </div>
+
+          <div className="zone-size-panel">
+            <div className="zone-size-header">
+              <span>Khung vùng bay ({activeZoneLabel})</span>
+              <strong>
+                {activeZoneDimensions.widthM}m × {activeZoneDimensions.heightM}m · {activeZoneDimensions.areaHa.toFixed(1)} ha
+              </strong>
+            </div>
+            <div className="zone-size-btns">
+              <button
+                type="button"
+                className="zone-size-btn"
+                onClick={() => {
+                  dispatch(scaleZoneBounds({ zoneId, factor: 0.8 }));
+                  dispatch(saveZoneBoundsToBackend(zoneId));
+                }}
+                title="Thu nhỏ vùng bay -20%"
+              >
+                <ZoomOut size={12} /> -20%
+              </button>
+              <button
+                type="button"
+                className="zone-size-btn"
+                onClick={() => {
+                  dispatch(scaleZoneBounds({ zoneId, factor: 1.25 }));
+                  dispatch(saveZoneBoundsToBackend(zoneId));
+                }}
+                title="Mở rộng vùng bay +25%"
+              >
+                <ZoomIn size={12} /> +25%
+              </button>
+              <button
+                type="button"
+                className={`zone-size-btn${isEditingZone ? ' active' : ''}`}
+                onClick={toggleZoneEditingMode}
+                title="Kéo viền/góc vùng bay trên bản đồ"
+              >
+                <Scaling size={12} /> {isEditingZone ? 'Đang chỉnh' : 'Kéo trên map'}
+              </button>
+              <button
+                type="button"
+                className="zone-size-btn"
+                onClick={() => {
+                  dispatch(resetZoneBounds(zoneId));
+                  dispatch(saveZoneBoundsToBackend(zoneId));
+                }}
+                title="Khôi phục kích thước mặc định"
+              >
+                <RotateCcw size={12} />
+              </button>
             </div>
           </div>
 
@@ -871,11 +1407,18 @@ export default function FlightPathPlanner() {
               disabled={waypoints.length < 2 || missionStatus === MissionStatus.ACTIVE}
               onClick={async () => {
                 if (hasOOB) {
-                  setSaveMessage(
+                  showFeedbackBanner(
                     `⚠ Khóa an toàn Geofence: Không thể cất cánh khi điểm ${oobPointLabels} nằm ngoài khung ${activeZoneLabel}!`,
+                    'error',
                   );
-                  if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-                  saveTimerRef.current = setTimeout(() => setSaveMessage(null), 4500);
+                  return;
+                }
+                if (!sensorCoverage.allCovered) {
+                  showFeedbackBanner(
+                    `⚠ Lộ trình hiện tại nếu bay sẽ bị mất gói tin! UAV chưa đi vào tất cả vòng tròn cảm biến (${SENSOR_COLLECTION_RADIUS_M}m): ${missedSensorSummary}`,
+                    'error',
+                    7000,
+                  );
                   return;
                 }
                 dispatch(setStatus(MissionStatus.ACTIVE));
@@ -1017,17 +1560,30 @@ export default function FlightPathPlanner() {
                         )}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="wp-delete-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        dispatch(removeWaypoint(wp.id));
-                      }}
-                      title="Xóa điểm"
-                    >
-                      <X size={14} />
-                    </button>
+                    <div className="wp-item-actions">
+                      <button
+                        type="button"
+                        className="wp-insert-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          dispatch(insertWaypointAfter(wp.id));
+                        }}
+                        title={`Chèn thêm điểm ngay sau #${wp.order}`}
+                      >
+                        <Plus size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="wp-delete-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          dispatch(removeWaypoint(wp.id));
+                        }}
+                        title={`Xóa điểm #${wp.order}`}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Inline editor when waypoint is selected */}
@@ -1102,11 +1658,30 @@ export default function FlightPathPlanner() {
           )}
         </div>
 
+        {/* Trạng thái phủ sóng vòng tròn thu gói tin cảm biến */}
+        {waypoints.length >= 2 && (
+          <div className={`sensor-coverage-banner ${sensorCoverage.allCovered ? 'ok' : 'loss'}`}>
+            {sensorCoverage.allCovered ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+            <span>
+              {sensorCoverage.allCovered
+                ? `Đã phủ ${sensorCoverage.totalSensors}/${sensorCoverage.totalSensors} vòng cảm biến (${SENSOR_COLLECTION_RADIUS_M}m) — Đảm bảo thu đủ gói tin.`
+                : `Nếu bay lộ trình này sẽ mất gói tin! Chưa đi qua ${sensorCoverage.missedSensors.length}/${sensorCoverage.totalSensors} vòng cảm biến: ${missedSensorSummary}`}
+            </span>
+          </div>
+        )}
+
+        {/* Phản hồi trực tiếp ngay trên nút Lưu Mission */}
+        {saveMessage && (
+          <div className={`sidebar-save-feedback ${saveTone}`}>
+            {saveTone === 'success' ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+            <span>{saveMessage}</span>
+          </div>
+        )}
+
         {/* Action buttons */}
         <button
           type="button"
-          className="save-mission-btn"
-          style={{ background: 'rgba(255,255,255,0.06)', color: '#a5b4fc', boxShadow: 'none', border: '1px solid rgba(99,102,241,0.3)' }}
+          className="save-mission-btn secondary-btn"
           onClick={() => setShowJsonModal(true)}
           disabled={waypoints.length < 2}
         >
@@ -1116,12 +1691,16 @@ export default function FlightPathPlanner() {
 
         <button
           type="button"
-          className="save-mission-btn"
+          className={`save-mission-btn${saveBtnState === 'saved' ? ' saved' : ''}`}
           onClick={handleSaveMission}
-          disabled={waypoints.length < 2}
+          disabled={waypoints.length < 2 || saveBtnState === 'saving'}
         >
-          <Save size={17} />
-          Lưu Mission
+          {saveBtnState === 'saved' ? <CheckCircle2 size={17} /> : <Save size={17} />}
+          {saveBtnState === 'saving'
+            ? 'Đang lưu Mission...'
+            : saveBtnState === 'saved'
+              ? 'Đã lưu Mission thành công!'
+              : 'Lưu Mission'}
         </button>
       </div>
 

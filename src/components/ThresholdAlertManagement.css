@@ -602,3 +602,159 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+
+/* ==================== SIMPLIFIED LAYOUT ADDITIONS ==================== */
+
+.ta-noise-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #475569;
+  cursor: pointer;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  user-select: none;
+}
+
+.ta-col-time {
+  white-space: nowrap;
+}
+
+.ta-col-msg {
+  max-width: 360px;
+}
+
+.ta-measure-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}
+
+.ta-safe-range {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.ta-status-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.ta-load-more {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #f1f5f9;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.ta-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ta-threshold-table td {
+  vertical-align: middle;
+}
+
+.ta-threshold-table tr.row-disabled {
+  opacity: 0.6;
+}
+
+.ta-sensor-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #0f172a;
+}
+
+.ta-unit-tag {
+  font-size: 12px;
+  color: #64748b;
+  font-weight: 500;
+}
+
+.ta-compact-num {
+  width: 96px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  font-size: 13px;
+  color: #0f172a;
+  background: #ffffff;
+}
+
+.ta-compact-num:disabled {
+  background: #f1f5f9;
+  color: #94a3b8;
+}
+
+.ta-sys-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 800px) {
+  .ta-sys-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ta-sys-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ta-sys-field label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.ta-sys-field input {
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  font-size: 13px;
+  color: #0f172a;
+  background: #ffffff;
+}
+
+.ta-sys-field input:disabled {
+  background: #f1f5f9;
+  color: #94a3b8;
+}
+
+.ta-sys-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.ta-notify-checks {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}

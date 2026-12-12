@@ -26,6 +26,12 @@ public class Threshold extends BaseEntity {
     @Column(name = "critical_max")
     private Double criticalMax;
 
+    @Column(name = "timeout_seconds")
+    private Integer timeoutSeconds = 300;
+
+    @Column(name = "battery_low_threshold")
+    private Double batteryLowThreshold = 20.0;
+
     @Column(name = "enabled", nullable = false)
     private Boolean enabled = true;
 
@@ -57,6 +63,12 @@ public class Threshold extends BaseEntity {
 
     public Double getCriticalMax() { return criticalMax; }
     public void setCriticalMax(Double criticalMax) { this.criticalMax = criticalMax; }
+
+    public Integer getTimeoutSeconds() { return timeoutSeconds != null ? timeoutSeconds : 300; }
+    public void setTimeoutSeconds(Integer timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
+
+    public Double getBatteryLowThreshold() { return batteryLowThreshold != null ? batteryLowThreshold : 20.0; }
+    public void setBatteryLowThreshold(Double batteryLowThreshold) { this.batteryLowThreshold = batteryLowThreshold; }
 
     public Boolean getEnabled() { return enabled != null ? enabled : true; }
     public void setEnabled(Boolean enabled) { this.enabled = enabled; }

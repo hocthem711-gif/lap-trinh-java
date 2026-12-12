@@ -19,9 +19,15 @@ import {
 } from '../types/missionReviewExport';
 import { fetchFlightSessions, fetchMissionNotes } from './flightMonitorService';
 import { alertApi } from './alertService';
-import { generateInitialSensors, IOT_VALLEY_SENSOR_COORDS } from './realtimeStream';
+import { fetchUavSyncHistory } from './analyticsService';
+import {
+  generateInitialSensors,
+  IOT_VALLEY_SENSOR_COORDS,
+  isDaylightMonitoringHour,
+} from './realtimeStream';
 import { DEFAULT_THRESHOLDS, type RealtimeSensorNode } from '../types/realtime';
 import type {
+  FlightReceivedPacketEntry,
   FlightWaypointNode,
   MissionNote,
   UavFlightSession,
@@ -727,6 +733,26 @@ const INITIAL_MISSION_REVIEWS: MissionReviewRecord[] = [
 // 3. QUẢN LÝ LƯU TRỮ LOCALSTORAGE & ĐỒNG BỘ DỮ LIỆU LIÊN SPRINT
 // ============================================================================
 
+function deduplicateMissionReviews(records: MissionReviewRecord[]): MissionReviewRecord[] {
+  const byUav = new Map<string, MissionReviewRecord>();
+  for (const r of records) {
+    const uavKey = (r.uavId || r.missionId || '').toUpperCase();
+    const existing = byUav.get(uavKey);
+    if (!existing) {
+      byUav.set(uavKey, r);
+      continue;
+    }
+    const rSigned = r.reviewedAt !== null;
+    const existingSigned = existing.reviewedAt !== null;
+    if (rSigned && !existingSigned) {
+      byUav.set(uavKey, r);
+    } else if (rSigned === existingSigned) {
+      byUav.set(uavKey, r);
+    }
+  }
+  return Array.from(byUav.values());
+}
+
 function loadStoredMissionReviews(): MissionReviewRecord[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_MISSION_REVIEWS);
@@ -739,7 +765,9 @@ function loadStoredMissionReviews(): MissionReviewRecord[] {
     }
     const parsed = JSON.parse(raw) as MissionReviewRecord[];
     const cleaned = Array.isArray(parsed)
-      ? parsed.filter((r) => r.uavId !== 'UAV-004' && r.missionCode !== 'MSN-2026-074')
+      ? deduplicateMissionReviews(
+          parsed.filter((r) => r.uavId !== 'UAV-004' && r.missionCode !== 'MSN-2026-074')
+        )
       : [];
     return cleaned.length > 0 ? cleaned : INITIAL_MISSION_REVIEWS;
   } catch {
@@ -790,9 +818,13 @@ function mapVisitStateToAuditStatus(
  * (VD: UAV-004 / MSN-2026-074). Mọi chỉ số đều tạm tính từ Telemetry thực tế của phiên bay,
  * điểm rubric chỉ là gợi ý ban đầu để Kỹ thuật viên trưởng chấm lại khi ký duyệt.
  */
-function buildPendingReviewFromSession(s: UavFlightSession): MissionReviewRecord {
+function buildPendingReviewFromSession(
+  s: UavFlightSession,
+  collectedPacketsOverride = 0
+): MissionReviewRecord {
   const totalWp = Math.max(1, s.totalWaypoints);
-  const totalPackets = s.packetsCollected + s.packetErrors;
+  const effectiveCollected = Math.max(s.packetsCollected, collectedPacketsOverride);
+  const totalPackets = effectiveCollected + s.packetErrors;
   const consumedBattery = Math.max(0, Math.round((100 - s.batteryPercent) * 10) / 10);
   const distanceKm = s.distanceTraveledM / 1000;
   const rssiDbm = Math.round(s.signalStrength / 2 - 100);
@@ -800,7 +832,12 @@ function buildPendingReviewFromSession(s: UavFlightSession): MissionReviewRecord
   const rubricScores: MissionReviewRubricScores = {
     flightPathAccuracy: Math.round((s.completedWaypoints / totalWp) * 100),
     sensorDataCompleteness:
-      totalPackets > 0 ? Math.round((s.packetsCollected / totalPackets) * 100) : 0,
+      totalPackets > 0
+        ? Math.round((effectiveCollected / totalPackets) * 100)
+        : (s.status === 'COMPLETED' || s.status === 'RETURNING') &&
+            s.completedWaypoints >= totalWp
+          ? 100
+          : 0,
     batteryEfficiencyRating: Math.round(Math.max(0, Math.min(100, s.batteryPercent))),
     commLinkStability: Math.round(Math.max(0, Math.min(100, s.signalStrength))),
     safetyCompliance: Math.max(50, 100 - s.packetErrors),
@@ -842,7 +879,7 @@ function buildPendingReviewFromSession(s: UavFlightSession): MissionReviewRecord
     totalWaypoints: s.totalWaypoints,
     completedWaypoints: s.completedWaypoints,
     errorWaypoints,
-    totalSensorPackets: s.packetsCollected,
+    totalSensorPackets: effectiveCollected,
     averageLatencyMs: 0,
     averageRssiDbm: rssiDbm,
     maxGpsDriftMeters: 0,
@@ -958,38 +995,629 @@ function appendExportHistoryItem(item: ExportExecutionHistoryItem): ExportExecut
  * Sinh danh sách dòng dữ liệu chuẩn hóa cho bảng Preview & Xuất Excel (F11)
  * Tự động kết hợp dữ liệu thực tế từ Sprint 5 (Sync), Sprint 6 (Alert), Sprint 7 (Note Mission)
  */
-interface BackendSensorHistoryItem {
-  id: number;
-  sensorId: number;
-  sensorCode: string;
-  sensorType: 'TEMPERATURE' | 'HUMIDITY' | 'SOIL_MOISTURE' | 'LIGHT' | 'CO2';
-  zoneId: number;
-  zoneName: string;
-  value: number;
-  unit: string;
-  batteryLevel?: number;
-  status?: string;
-  recordedAt: string;
-}
-
-interface BackendPagedSensorHistory {
-  content: BackendSensorHistoryItem[];
-}
-
 interface BackendLatestSensorItem {
   sensorId: number;
   sensorCode: string;
   name?: string;
-  sensorType: 'TEMPERATURE' | 'HUMIDITY' | 'SOIL_MOISTURE' | 'LIGHT' | 'CO2';
+  sensorType: 'TEMPERATURE' | 'HUMIDITY' | 'SOIL_MOISTURE' | 'LIGHT' | 'PH';
+  sensorStatus?: string;
   zoneId: number;
   zoneName: string;
   latitude?: number;
   longitude?: number;
-  latestValue: number;
+  latestValue: number | null;
   unit: string;
   batteryLevel?: number;
   dataStatus?: string;
-  lastUpdated: string;
+  lastUpdated: string | null;
+  temperature?: number | null;
+  humidity?: number | null;
+  soilMoisture?: number | null;
+  light?: number | null;
+  ph?: number | null;
+}
+
+function stripStationMetricSuffix(code: string): string {
+  return code.replace(/-(TEMP|HUM|SOIL|LIGHT|PH)$/i, '');
+}
+
+function evaluatePacketMetrics(
+  temp: number | null,
+  hum: number | null,
+  soil: number | null,
+  light: number | null,
+  ph: number | null,
+  timestampStr: string,
+): { severity: 'NORMAL' | 'WARNING' | 'CRITICAL'; label: string } {
+  const parsedDate = new Date(timestampStr.replace(' ', 'T'));
+  const checkLightMin = !Number.isNaN(parsedDate.getTime())
+    ? isDaylightMonitoringHour(parsedDate)
+    : isDaylightMonitoringHour();
+
+  let critical = false;
+  let warning = false;
+
+  if (temp !== null) {
+    if (temp < DEFAULT_THRESHOLDS.temperature.min * 0.8 || temp > DEFAULT_THRESHOLDS.temperature.max * 1.2) critical = true;
+    else if (temp < DEFAULT_THRESHOLDS.temperature.min || temp > DEFAULT_THRESHOLDS.temperature.max) warning = true;
+  }
+  if (hum !== null) {
+    if (hum < DEFAULT_THRESHOLDS.airHumidity.min * 0.8 || hum > DEFAULT_THRESHOLDS.airHumidity.max * 1.1) critical = true;
+    else if (hum < DEFAULT_THRESHOLDS.airHumidity.min || hum > DEFAULT_THRESHOLDS.airHumidity.max) warning = true;
+  }
+  if (soil !== null) {
+    if (soil < DEFAULT_THRESHOLDS.soilMoisture.min * 0.8 || soil > DEFAULT_THRESHOLDS.soilMoisture.max * 1.15) critical = true;
+    else if (soil < DEFAULT_THRESHOLDS.soilMoisture.min || soil > DEFAULT_THRESHOLDS.soilMoisture.max) warning = true;
+  }
+  if (light !== null) {
+    if ((checkLightMin && light < 100) || light > DEFAULT_THRESHOLDS.light.max * 1.2) critical = true;
+    else if ((checkLightMin && light < DEFAULT_THRESHOLDS.light.min) || light > DEFAULT_THRESHOLDS.light.max) warning = true;
+  }
+  if (ph !== null) {
+    if (ph < 4.5 || ph > 8.0) critical = true;
+    else if (ph < DEFAULT_THRESHOLDS.ph.min || ph > DEFAULT_THRESHOLDS.ph.max) warning = true;
+  }
+
+  if (critical) return { severity: 'CRITICAL', label: 'Vượt ngưỡng Nguy hiểm (CRITICAL)' };
+  if (warning) return { severity: 'WARNING', label: 'Cảnh báo Ngưỡng (WARNING)' };
+  return { severity: 'NORMAL', label: 'An toàn (NORMAL)' };
+}
+
+function mapSensorZoneDisplay(zoneId: number): { zoneTag: string; zoneTitle: string; uavCode: string } {
+  if (zoneId === 1) {
+    return {
+      zoneTag: 'ZONE-A',
+      zoneTitle: 'Khu Vực 1 - Đà Lạt (Lâm Đồng)',
+      uavCode: 'UAV-ALPHA-01',
+    };
+  }
+  if (zoneId === 2) {
+    return {
+      zoneTag: 'ZONE-B',
+      zoneTitle: 'Khu Vực 2 - Đồng Nai (Đông Nam Bộ)',
+      uavCode: 'UAV-BETA-02',
+    };
+  }
+  return {
+    zoneTag: 'ZONE-C',
+    zoneTitle: 'Khu Vực 3 - Sơn La (Mộc Châu)',
+    uavCode: 'UAV-GAMMA-03',
+  };
+}
+
+function buildSensorRowsFromNodes(activeSensors: RealtimeSensorNode[]): NormalizedExportRow[] {
+  return activeSensors.map((s, idx) => {
+    const r = s.readings;
+    const { zoneTag, zoneTitle, uavCode } = mapSensorZoneDisplay(s.zoneId);
+    const stationCode = stripStationMetricSuffix(s.sensorCode);
+    const hasData = s.hasCollectedData ?? true;
+    const ts = s.lastUpdated ? formatLocalDateTimeStr(s.lastUpdated) : formatLocalDateTimeStr(new Date(), -idx * 3);
+    const evalMeta = hasData
+      ? evaluatePacketMetrics(r.temperature, r.airHumidity, r.soilMoisture, r.light, r.ph, ts)
+      : { severity: 'NORMAL' as const, label: 'Chưa có dữ liệu' };
+
+    return {
+      id: `IOT-LOCAL-${stationCode}`,
+      datasetType: 'SENSOR_TELEMETRY' as const,
+      timestamp: ts,
+      zoneName: s.zoneName || zoneTitle,
+      sourceCode: stationCode,
+      categoryLabel: 'Gói tin 5 chỉ số',
+      primaryMetric: hasData
+        ? `${r.temperature.toFixed(1)}°C | Ẩm KK ${r.airHumidity.toFixed(1)}% | Ẩm đất ${r.soilMoisture.toFixed(1)}% | ${Math.round(r.light).toLocaleString('vi-VN')} lux | pH ${r.ph.toFixed(2)}`
+        : 'Chưa có dữ liệu',
+      secondaryMetric: `Pin ${Math.round(s.battery)}%`,
+      statusLabel: evalMeta.label,
+      severityLevel: evalMeta.severity,
+      gpsCoordinates: `${s.location.lat.toFixed(5)}, ${s.location.lng.toFixed(5)}`,
+      operatorOrNote: `Thu thập qua ${uavCode} | Pin cảm biến: ${Math.round(s.battery)}%`,
+      rawValues: {
+        zoneTag,
+        zoneId: s.zoneId,
+        uavCode,
+        stationCode,
+        sensorCode: s.sensorCode,
+        hasData: hasData ? 1 : 0,
+        battery: Math.round(s.battery),
+        temperature: Number(r.temperature.toFixed(1)),
+        humidity: Number(r.airHumidity.toFixed(1)),
+        soilMoisture: Number(r.soilMoisture.toFixed(1)),
+        light: Math.round(r.light),
+        ph: Number(r.ph.toFixed(2)),
+      },
+    };
+  });
+}
+
+function buildMissionFlightNoteRows(reviews: MissionReviewRecord[]): NormalizedExportRow[] {
+  const rows: NormalizedExportRow[] = [];
+  for (const rev of reviews) {
+    const totalWps = rev.waypointAudits.length;
+    rev.waypointAudits.forEach((wp, wpIdx) => {
+      const fallbackSecOffset = -(totalWps - 1 - wpIdx) * 6;
+      const wpTimestamp = wp.reachedTimestamp
+        ? formatLocalDateTimeStr(wp.reachedTimestamp)
+        : formatLocalDateTimeStr(rev.completedAt || rev.startedAt, fallbackSecOffset);
+      rows.push({
+        id: `${rev.uavId}-WP${wp.sequenceNumber}`,
+        datasetType: 'MISSION_FLIGHT_NOTES',
+        timestamp: wpTimestamp,
+        zoneName: `${rev.missionCode} · ${rev.zoneName}`,
+        sourceCode: `${rev.uavId} (Điểm #${wp.sequenceNumber})`,
+        categoryLabel: `Điểm bay #${wp.sequenceNumber}: ${wp.label}`,
+        primaryMetric: `Cao ${wp.actualAltitudeM}m · Tốc độ ${wp.actualSpeedMS}m/s`,
+        secondaryMetric: `Pin cuối ${rev.endBatteryPercent}%`,
+        statusLabel:
+          wp.executionStatus === 'REACHED'
+            ? 'Đã bay qua (COMPLETED)'
+            : wp.executionStatus === 'SKIPPED_ERROR'
+              ? 'Lỗi thu thập (ERROR)'
+              : 'Đang chờ (PENDING)',
+        severityLevel: wp.executionStatus === 'SKIPPED_ERROR' ? 'CRITICAL' : 'NORMAL',
+        gpsCoordinates: `${wp.actualLat.toFixed(5)}, ${wp.actualLng.toFixed(5)}`,
+        operatorOrNote: `Nhiệm vụ: ${rev.missionTitle} (${rev.completedWaypoints}/${rev.totalWaypoints} điểm)`,
+        rawValues: {
+          missionId: rev.missionId,
+          uavId: rev.uavId,
+          seq: wp.sequenceNumber,
+          wpLabel: wp.label,
+          altitudeM: wp.actualAltitudeM,
+          speedMS: wp.actualSpeedMS,
+          score: rev.overallScore,
+          battery: rev.endBatteryPercent,
+        },
+      });
+    });
+
+    for (const note of rev.fieldNotesSummary) {
+      rows.push({
+        id: note.id,
+        datasetType: 'MISSION_FLIGHT_NOTES',
+        timestamp: formatLocalDateTimeStr(note.createdAt),
+        zoneName: `${rev.missionCode} · ${rev.zoneName}`,
+        sourceCode: `${rev.uavId} (${note.waypointLabel ? note.waypointLabel.split(':')[0] : 'Toàn tuyến'})`,
+        categoryLabel: `Ghi chú: ${note.title}`,
+        primaryMetric: `Pin lúc ghi ${note.batterySnapshotPercent ?? rev.endBatteryPercent}% · Điểm ${rev.overallScore}/100`,
+        secondaryMetric: `Sai số GPS: ±${rev.avgGpsDriftMeters}m`,
+        statusLabel: MISSION_REVIEW_DECISION_META[rev.reviewDecision].shortLabel,
+        severityLevel:
+          note.severity === 'URGENT'
+            ? 'CRITICAL'
+            : note.severity === 'IMPORTANT'
+              ? 'WARNING'
+              : 'NORMAL',
+        gpsCoordinates: note.gpsSnapshot,
+        operatorOrNote: `[${note.authorName}] ${note.content}`,
+        rawValues: {
+          missionId: rev.missionId,
+          uavId: rev.uavId,
+          score: rev.overallScore,
+          battery: note.batterySnapshotPercent ?? rev.endBatteryPercent,
+        },
+      });
+    }
+  }
+  return rows;
+}
+
+function parseExportRowTimestampMs(ts: string): number {
+  if (!ts || ts === 'Chưa có dữ liệu') return 0;
+  const normalized = ts.includes('T') ? ts : ts.replace(' ', 'T');
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function getLatestCollectedTimestampMs(rows: NormalizedExportRow[]): number {
+  let maxMs = 0;
+  for (const r of rows) {
+    if (r.rawValues?.hasData !== 1) continue;
+    const ms = parseExportRowTimestampMs(r.timestamp);
+    if (ms > maxMs) maxMs = ms;
+  }
+  return maxMs;
+}
+
+export function selectNewestZoneSensorRows(candidates: NormalizedExportRow[][]): NormalizedExportRow[] {
+  let best: NormalizedExportRow[] = [];
+  let bestTs = -1;
+  for (const list of candidates) {
+    if (list.length === 0) continue;
+    const maxTs = getLatestCollectedTimestampMs(list);
+    if (best.length === 0 || maxTs > bestTs) {
+      best = list;
+      bestTs = maxTs;
+    }
+  }
+  return best;
+}
+
+interface BackendHistoricalSensorItem {
+  id: number;
+  sensorId?: number;
+  sensorCode: string;
+  sensorType?: 'TEMPERATURE' | 'HUMIDITY' | 'SOIL_MOISTURE' | 'LIGHT' | 'PH';
+  zoneId?: number;
+  zoneName?: string;
+  value?: number | null;
+  unit?: string;
+  batteryLevel?: number | null;
+  status?: string | null;
+  recordedAt?: string | null;
+  temperature?: number | null;
+  humidity?: number | null;
+  soilMoisture?: number | null;
+  light?: number | null;
+  ph?: number | null;
+}
+
+export function buildPacketRowsFromReceivedLog(
+  entries: FlightReceivedPacketEntry[],
+): NormalizedExportRow[] {
+  const sorted = [...entries].sort((a, b) =>
+    formatLocalDateTimeStr(a.receivedAt).localeCompare(formatLocalDateTimeStr(b.receivedAt)),
+  );
+  return sorted.map((entry, idx) => {
+    const { zoneTag, zoneTitle, uavCode } = mapSensorZoneDisplay(entry.zoneId);
+    const stationCode = stripStationMetricSuffix(entry.stationCode || entry.sensorCode);
+    const ts = formatLocalDateTimeStr(entry.receivedAt);
+    const temp = typeof entry.temperature === 'number' ? Number(entry.temperature.toFixed(1)) : null;
+    const hum = typeof entry.humidity === 'number' ? Number(entry.humidity.toFixed(1)) : null;
+    const soil = typeof entry.soilMoisture === 'number' ? Number(entry.soilMoisture.toFixed(1)) : null;
+    const light = typeof entry.light === 'number' ? Math.round(entry.light) : null;
+    const ph = typeof entry.ph === 'number' ? Number(entry.ph.toFixed(2)) : null;
+    const bat = typeof entry.batteryLevel === 'number' ? Math.round(entry.batteryLevel) : 100;
+    const hasData =
+      temp !== null || hum !== null || soil !== null || light !== null || ph !== null;
+
+    const evalMeta = hasData
+      ? evaluatePacketMetrics(temp, hum, soil, light, ph, ts)
+      : { severity: 'NORMAL' as const, label: 'Đã ghi nhận gói tin' };
+
+    const summaryMetric = hasData
+      ? `${temp !== null ? `${temp.toFixed(1)}°C` : '—'} | Ẩm KK ${hum !== null ? `${hum.toFixed(1)}%` : '—'} | Ẩm đất ${soil !== null ? `${soil.toFixed(1)}%` : '—'} | ${light !== null ? `${light.toLocaleString('vi-VN')} lux` : '—'} | pH ${ph !== null ? ph.toFixed(2) : '—'}`
+      : 'Gói tin nhận trực tiếp từ UAV';
+
+    const rawValues: Record<string, string | number> = {
+      zoneTag,
+      zoneId: entry.zoneId,
+      uavCode: entry.uavId || uavCode,
+      stationCode,
+      sensorCode: entry.sensorCode,
+      hasData: hasData ? 1 : 0,
+      battery: bat,
+    };
+    if (temp !== null) rawValues.temperature = temp;
+    if (hum !== null) rawValues.humidity = hum;
+    if (soil !== null) rawValues.soilMoisture = soil;
+    if (light !== null) rawValues.light = light;
+    if (ph !== null) rawValues.ph = ph;
+
+    return {
+      id: entry.packetId || `PKT-Z${entry.zoneId}-${String(idx + 1).padStart(2, '0')}`,
+      datasetType: 'SENSOR_TELEMETRY',
+      timestamp: ts,
+      zoneName: entry.zoneName || zoneTitle,
+      sourceCode: stationCode,
+      categoryLabel: 'Gói tin 5 chỉ số',
+      primaryMetric: summaryMetric,
+      secondaryMetric: `Pin ${bat}%`,
+      statusLabel: evalMeta.label,
+      severityLevel: evalMeta.severity,
+      gpsCoordinates: `${entry.latitude.toFixed(5)}, ${entry.longitude.toFixed(5)}`,
+      operatorOrNote: `Nhận lúc ${ts} qua ${entry.uavId || uavCode} | Pin cảm biến: ${bat}%`,
+      rawValues,
+    };
+  });
+}
+
+/**
+ * Truy vấn và tổng hợp toàn bộ gói tin cảm biến nhận được trong đúng khung thời gian chuyến bay hiện tại,
+ * kết hợp nhật ký gói tin thời gian thực (SSE) và lịch sử lưu DB (/sensor-data/history/paged),
+ * sắp xếp tăng dần theo đúng thứ tự năm-tháng-ngày giờ:phút:giây nhận được.
+ */
+export async function fetchFlightWindowSensorPacketRows(
+  zoneId: number,
+  flightStartedAt?: string | null,
+  livePackets: FlightReceivedPacketEntry[] = [],
+): Promise<NormalizedExportRow[]> {
+  const liveForZone = livePackets.filter((p) => p.zoneId === zoneId);
+  const liveRows = buildPacketRowsFromReceivedLog(liveForZone);
+
+  let effectiveStartMs = flightStartedAt ? parseExportRowTimestampMs(formatLocalDateTimeStr(flightStartedAt)) : 0;
+  const nowMs = Date.now();
+  // Nếu mốc startedAt quá cũ (> 2 giờ trước, ví dụ mission tạo từ hôm trước), giới hạn cửa sổ theo livePackets hoặc 20 phút gần nhất
+  if (effectiveStartMs <= 0 || nowMs - effectiveStartMs > 2 * 60 * 60 * 1000) {
+    if (liveRows.length > 0) {
+      const earliestLiveMs = Math.min(...liveRows.map((r) => parseExportRowTimestampMs(r.timestamp)).filter((m) => m > 0));
+      effectiveStartMs = earliestLiveMs > 0 ? earliestLiveMs - 5000 : nowMs - 20 * 60 * 1000;
+    } else {
+      effectiveStartMs = nowMs - 20 * 60 * 1000;
+    }
+  } else {
+    effectiveStartMs -= 3000;
+  }
+
+  const startLocalIso = formatLocalDateTimeStr(new Date(effectiveStartMs)).replace(' ', 'T');
+  const endLocalIso = formatLocalDateTimeStr(new Date(nowMs + 10_000)).replace(' ', 'T');
+
+  const historyRows: NormalizedExportRow[] = [];
+  try {
+    const params = new URLSearchParams({
+      zoneId: String(zoneId),
+      start: startLocalIso,
+      end: endLocalIso,
+      page: '0',
+      size: '100',
+    });
+    const pagedRes = await apiRequest<{ content?: BackendHistoricalSensorItem[] }>(
+      `/sensor-data/history/paged?${params.toString()}`,
+      { signal: AbortSignal.timeout(2500) },
+    ).catch(() => null);
+
+    const items = Array.isArray(pagedRes?.data?.content) ? pagedRes!.data!.content! : [];
+    const grouped = new Map<
+      string,
+      {
+        stationCode: string;
+        sensorCode: string;
+        zoneId: number;
+        zoneName: string;
+        timestamp: string;
+        temperature: number | null;
+        humidity: number | null;
+        soilMoisture: number | null;
+        light: number | null;
+        ph: number | null;
+        battery: number;
+      }
+    >();
+
+    for (const item of items) {
+      if (!item.sensorCode || !item.recordedAt) continue;
+      const stationCode = stripStationMetricSuffix(item.sensorCode);
+      const ts = formatLocalDateTimeStr(item.recordedAt);
+      const key = `${stationCode}@${ts}`;
+      const { zoneTitle } = mapSensorZoneDisplay(item.zoneId ?? zoneId);
+      const existing = grouped.get(key) ?? {
+        stationCode,
+        sensorCode: item.sensorCode,
+        zoneId: item.zoneId ?? zoneId,
+        zoneName: item.zoneName || zoneTitle,
+        timestamp: ts,
+        temperature: null,
+        humidity: null,
+        soilMoisture: null,
+        light: null,
+        ph: null,
+        battery: typeof item.batteryLevel === 'number' ? Math.round(item.batteryLevel) : 100,
+      };
+
+      if (typeof item.temperature === 'number') existing.temperature = Number(item.temperature.toFixed(1));
+      else if (item.sensorType === 'TEMPERATURE' && typeof item.value === 'number') existing.temperature = Number(item.value.toFixed(1));
+
+      if (typeof item.humidity === 'number') existing.humidity = Number(item.humidity.toFixed(1));
+      else if (item.sensorType === 'HUMIDITY' && typeof item.value === 'number') existing.humidity = Number(item.value.toFixed(1));
+
+      if (typeof item.soilMoisture === 'number') existing.soilMoisture = Number(item.soilMoisture.toFixed(1));
+      else if (item.sensorType === 'SOIL_MOISTURE' && typeof item.value === 'number') existing.soilMoisture = Number(item.value.toFixed(1));
+
+      if (typeof item.light === 'number') existing.light = Math.round(item.light);
+      else if (item.sensorType === 'LIGHT' && typeof item.value === 'number') existing.light = Math.round(item.value);
+
+      if (typeof item.ph === 'number') existing.ph = Number(item.ph.toFixed(2));
+      else if (item.sensorType === 'PH' && typeof item.value === 'number') existing.ph = Number(item.value.toFixed(2));
+
+      if (typeof item.batteryLevel === 'number') existing.battery = Math.round(item.batteryLevel);
+      grouped.set(key, existing);
+    }
+
+    let seq = 0;
+    for (const g of grouped.values()) {
+      seq++;
+      const { zoneTag, uavCode } = mapSensorZoneDisplay(g.zoneId);
+      const valleyCoord =
+        IOT_VALLEY_SENSOR_COORDS[g.sensorCode] ??
+        Object.entries(IOT_VALLEY_SENSOR_COORDS).find(
+          ([code, c]) => c.zoneId === g.zoneId && code.startsWith(g.stationCode),
+        )?.[1];
+      const lat = valleyCoord ? valleyCoord.lat : 11.9396;
+      const lng = valleyCoord ? valleyCoord.lng : 108.4662;
+      const evalMeta = evaluatePacketMetrics(
+        g.temperature,
+        g.humidity,
+        g.soilMoisture,
+        g.light,
+        g.ph,
+        g.timestamp,
+      );
+      const rawValues: Record<string, string | number> = {
+        zoneTag,
+        zoneId: g.zoneId,
+        uavCode,
+        stationCode: g.stationCode,
+        sensorCode: g.sensorCode,
+        hasData: 1,
+        battery: g.battery,
+      };
+      if (g.temperature !== null) rawValues.temperature = g.temperature;
+      if (g.humidity !== null) rawValues.humidity = g.humidity;
+      if (g.soilMoisture !== null) rawValues.soilMoisture = g.soilMoisture;
+      if (g.light !== null) rawValues.light = g.light;
+      if (g.ph !== null) rawValues.ph = g.ph;
+
+      historyRows.push({
+        id: `HIST-Z${g.zoneId}-${String(seq).padStart(2, '0')}`,
+        datasetType: 'SENSOR_TELEMETRY',
+        timestamp: g.timestamp,
+        zoneName: g.zoneName,
+        sourceCode: g.stationCode,
+        categoryLabel: 'Gói tin 5 chỉ số',
+        primaryMetric: `${g.temperature !== null ? `${g.temperature.toFixed(1)}°C` : '—'} | Ẩm KK ${g.humidity !== null ? `${g.humidity.toFixed(1)}%` : '—'} | Ẩm đất ${g.soilMoisture !== null ? `${g.soilMoisture.toFixed(1)}%` : '—'} | ${g.light !== null ? `${g.light.toLocaleString('vi-VN')} lux` : '—'} | pH ${g.ph !== null ? g.ph.toFixed(2) : '—'}`,
+        secondaryMetric: `Pin ${g.battery}%`,
+        statusLabel: evalMeta.label,
+        severityLevel: evalMeta.severity,
+        gpsCoordinates: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        operatorOrNote: `Nhận lúc ${g.timestamp} qua ${uavCode} | Pin cảm biến: ${g.battery}%`,
+        rawValues,
+      });
+    }
+  } catch {
+    // Fallback to liveRows or latest telemetry below
+  }
+
+  // Hợp nhất nhật ký gói tin trực tiếp (liveRows) và lịch sử trong khung chuyến bay (historyRows)
+  const mergedMap = new Map<string, NormalizedExportRow>();
+  for (const r of historyRows) {
+    mergedMap.set(`${r.sourceCode}@${r.timestamp}`, r);
+  }
+  for (const r of liveRows) {
+    const key = `${r.sourceCode}@${r.timestamp}`;
+    const existing = mergedMap.get(key);
+    if (!existing) {
+      mergedMap.set(key, r);
+    } else if (existing.rawValues?.hasData !== 1 && r.rawValues?.hasData === 1) {
+      mergedMap.set(key, r);
+    }
+  }
+
+  const mergedRows = Array.from(mergedMap.values()).sort((a, b) =>
+    a.timestamp.localeCompare(b.timestamp),
+  );
+  if (mergedRows.length > 0) {
+    return mergedRows;
+  }
+
+  const latestFallback = await fetchLatestSensorTelemetryRows(zoneId);
+  return [...latestFallback].sort((a, b) => {
+    if (a.timestamp === 'Chưa có dữ liệu') return 1;
+    if (b.timestamp === 'Chưa có dữ liệu') return -1;
+    return a.timestamp.localeCompare(b.timestamp);
+  });
+}
+
+export async function fetchLatestSensorTelemetryRows(
+  zoneIdFilter?: number
+): Promise<NormalizedExportRow[]> {
+  try {
+    const latestRes = await apiRequest<BackendLatestSensorItem[]>('/sensor-data/latest', {
+      signal: AbortSignal.timeout(2500),
+    }).catch(() => null);
+    const rawItems = Array.isArray(latestRes?.data) ? latestRes.data : [];
+    const latestItems =
+      typeof zoneIdFilter === 'number'
+        ? rawItems.filter((item) => item.zoneId === zoneIdFilter)
+        : rawItems;
+
+    if (latestItems.length === 0) return [];
+
+    const rows: NormalizedExportRow[] = [];
+    const sortedItems = [...latestItems].sort((a, b) => {
+      if (a.zoneId !== b.zoneId) return a.zoneId - b.zoneId;
+      return a.sensorCode.localeCompare(b.sensorCode);
+    });
+
+    const seqByZone: Record<number, number> = {};
+    for (const item of sortedItems) {
+      const zSeq = (seqByZone[item.zoneId] ?? 0) + 1;
+      seqByZone[item.zoneId] = zSeq;
+
+      const { zoneTag, zoneTitle, uavCode } = mapSensorZoneDisplay(item.zoneId);
+      const stationCode = stripStationMetricSuffix(item.sensorCode);
+      const valleyCoord = IOT_VALLEY_SENSOR_COORDS[item.sensorCode];
+      const lat = valleyCoord ? valleyCoord.lat : (item.latitude ?? 11.9396);
+      const lng = valleyCoord ? valleyCoord.lng : (item.longitude ?? 108.4662);
+
+      const hasRealData =
+        typeof item.latestValue === 'number' ||
+        typeof item.temperature === 'number' ||
+        typeof item.humidity === 'number' ||
+        typeof item.soilMoisture === 'number' ||
+        typeof item.light === 'number' ||
+        typeof item.ph === 'number';
+
+      const temp = hasRealData
+        ? typeof item.temperature === 'number'
+          ? item.temperature
+          : item.sensorType === 'TEMPERATURE' && typeof item.latestValue === 'number'
+            ? item.latestValue
+            : null
+        : null;
+      const hum = hasRealData
+        ? typeof item.humidity === 'number'
+          ? item.humidity
+          : item.sensorType === 'HUMIDITY' && typeof item.latestValue === 'number'
+            ? item.latestValue
+            : null
+        : null;
+      const soil = hasRealData
+        ? typeof item.soilMoisture === 'number'
+          ? item.soilMoisture
+          : item.sensorType === 'SOIL_MOISTURE' && typeof item.latestValue === 'number'
+            ? item.latestValue
+            : null
+        : null;
+      const light = hasRealData
+        ? typeof item.light === 'number'
+          ? item.light
+          : item.sensorType === 'LIGHT' && typeof item.latestValue === 'number'
+            ? item.latestValue
+            : null
+        : null;
+      const ph = hasRealData
+        ? typeof item.ph === 'number'
+          ? item.ph
+          : item.sensorType === 'PH' && typeof item.latestValue === 'number'
+            ? item.latestValue
+            : null
+        : null;
+      const bat = typeof item.batteryLevel === 'number' ? Math.round(item.batteryLevel) : 0;
+      const ts = item.lastUpdated ? formatLocalDateTimeStr(item.lastUpdated) : 'Chưa có dữ liệu';
+
+      const evalMeta = hasRealData
+        ? evaluatePacketMetrics(temp, hum, soil, light, ph, ts)
+        : { severity: 'NORMAL' as const, label: 'Chưa có dữ liệu' };
+
+      const summaryMetric = hasRealData
+        ? `${temp !== null ? `${temp.toFixed(1)}°C` : '—'} | Ẩm KK ${hum !== null ? `${hum.toFixed(1)}%` : '—'} | Ẩm đất ${soil !== null ? `${soil.toFixed(1)}%` : '—'} | ${light !== null ? `${Math.round(light).toLocaleString('vi-VN')} lux` : '—'} | pH ${ph !== null ? ph.toFixed(2) : '—'}`
+        : 'Chưa thu thập gói tin từ chuyến bay UAV';
+
+      const rawValues: Record<string, string | number> = {
+        zoneTag,
+        zoneId: item.zoneId,
+        uavCode,
+        stationCode,
+        sensorCode: item.sensorCode,
+        hasData: hasRealData ? 1 : 0,
+        battery: bat,
+      };
+      if (temp !== null) rawValues.temperature = Number(temp.toFixed(1));
+      if (hum !== null) rawValues.humidity = Number(hum.toFixed(1));
+      if (soil !== null) rawValues.soilMoisture = Number(soil.toFixed(1));
+      if (light !== null) rawValues.light = Math.round(light);
+      if (ph !== null) rawValues.ph = Number(ph.toFixed(2));
+
+      rows.push({
+        id: `IOT-Z${item.zoneId}-${String(zSeq).padStart(2, '0')}`,
+        datasetType: 'SENSOR_TELEMETRY',
+        timestamp: ts,
+        zoneName: item.zoneName || zoneTitle,
+        sourceCode: stationCode,
+        categoryLabel: 'Gói tin 5 chỉ số',
+        primaryMetric: summaryMetric,
+        secondaryMetric: hasRealData ? `Pin ${bat}%` : 'Chờ UAV bay thu thập',
+        statusLabel: evalMeta.label,
+        severityLevel: evalMeta.severity,
+        gpsCoordinates: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+        operatorOrNote: hasRealData
+          ? `Thu thập qua ${uavCode} | Pin cảm biến: ${bat}%`
+          : `Chưa có dữ liệu từ ${uavCode}`,
+        rawValues,
+      });
+    }
+    return rows;
+  } catch {
+    return [];
+  }
 }
 
 export async function buildExportPreviewDataset(
@@ -998,270 +1626,19 @@ export async function buildExportPreviewDataset(
 ): Promise<NormalizedExportRow[]> {
   const rows: NormalizedExportRow[] = [];
 
-  const mapSensorZoneDisplay = (zoneId: number): { zoneTag: string; zoneTitle: string; uavCode: string } => {
-    if (zoneId === 1) {
-      return {
-        zoneTag: 'ZONE-A',
-        zoneTitle: 'Khu A - Dâu Tây Thủy Canh & Nhà Kính Công Nghệ Cao',
-        uavCode: 'UAV-001',
-      };
-    }
-    if (zoneId === 2) {
-      return {
-        zoneTag: 'ZONE-B',
-        zoneTitle: 'Khu B - Rau Xà Lách Thủy Canh Trung Tâm',
-        uavCode: 'UAV-002',
-      };
-    }
-    return {
-      zoneTag: 'ZONE-C',
-      zoneTitle: 'Khu C - Cà Chua Bi & Vườn Cây Ăn Quả',
-      uavCode: 'UAV-003',
-    };
-  };
-
-  const describeSensorMetric = (
-    sensorType: string,
-    val: number,
-    rawUnit?: string
-  ): {
-    categoryLabel: string;
-    primaryMetric: string;
-    secondaryMetric: string;
-    outOfRange: boolean;
-    isCritical: boolean;
-  } => {
-    if (sensorType === 'TEMPERATURE') {
-      const min = DEFAULT_THRESHOLDS.temperature.min;
-      const max = DEFAULT_THRESHOLDS.temperature.max;
-      return {
-        categoryLabel: 'Nhiệt độ Không khí (°C)',
-        primaryMetric: `${val.toFixed(1)} °C`,
-        secondaryMetric: `${min} - ${max} °C`,
-        outOfRange: val < min || val > max,
-        isCritical: val < min * 0.8 || val > max * 1.2,
-      };
-    }
-    if (sensorType === 'HUMIDITY') {
-      const min = DEFAULT_THRESHOLDS.airHumidity.min;
-      const max = DEFAULT_THRESHOLDS.airHumidity.max;
-      return {
-        categoryLabel: 'Độ ẩm Không khí (%)',
-        primaryMetric: `${val.toFixed(1)} %`,
-        secondaryMetric: `${min} - ${max} %`,
-        outOfRange: val < min || val > max,
-        isCritical: val < min * 0.8 || val > max * 1.1,
-      };
-    }
-    if (sensorType === 'SOIL_MOISTURE') {
-      const min = DEFAULT_THRESHOLDS.soilMoisture.min;
-      const max = DEFAULT_THRESHOLDS.soilMoisture.max;
-      return {
-        categoryLabel: 'Độ ẩm Đất (%)',
-        primaryMetric: `${val.toFixed(1)} %`,
-        secondaryMetric: `${min} - ${max} %`,
-        outOfRange: val < min || val > max,
-        isCritical: val < min * 0.8 || val > max * 1.15,
-      };
-    }
-    if (sensorType === 'LIGHT') {
-      const min = 300;
-      const max = DEFAULT_THRESHOLDS.light.max;
-      return {
-        categoryLabel: 'Cường độ Ánh sáng (lux)',
-        primaryMetric: `${Math.round(val).toLocaleString('vi-VN')} ${rawUnit || 'lux'}`,
-        secondaryMetric: `${min} - ${max.toLocaleString('vi-VN')} lux`,
-        outOfRange: val < min || val > max,
-        isCritical: val < 100 || val > max * 1.2,
-      };
-    }
-    const min = DEFAULT_THRESHOLDS.co2.min;
-    const max = DEFAULT_THRESHOLDS.co2.max;
-    return {
-      categoryLabel: 'Nồng độ CO₂ (ppm)',
-      primaryMetric: `${Math.round(val).toLocaleString('vi-VN')} ${rawUnit || 'ppm'}`,
-      secondaryMetric: `${min} - ${max} ppm`,
-      outOfRange: val < min || val > max,
-      isCritical: val > max * 1.2,
-    };
-  };
-
-  // 4.1. Lấy DỮ LIỆU THẬT từ Backend (/sensor-data/latest & /sensor-data/history/paged) và chuẩn hóa mã bản ghi đồng nhất
-  let loadedRealBackendIoT = false;
-  try {
-    const [latestRes, histZ1, histZ2, histZ3] = await Promise.all([
-      apiRequest<BackendLatestSensorItem[]>('/sensor-data/latest').catch(() => null),
-      apiRequest<BackendPagedSensorHistory>('/sensor-data/history/paged?zoneId=1&page=0&size=20').catch(
-        () => null
-      ),
-      apiRequest<BackendPagedSensorHistory>('/sensor-data/history/paged?zoneId=2&page=0&size=20').catch(
-        () => null
-      ),
-      apiRequest<BackendPagedSensorHistory>('/sensor-data/history/paged?zoneId=3&page=0&size=20').catch(
-        () => null
-      ),
-    ]);
-
-    const latestItems = Array.isArray(latestRes?.data) ? latestRes.data : [];
-    const historyItems = [
-      ...(Array.isArray(histZ1?.data?.content) ? histZ1.data.content : []),
-      ...(Array.isArray(histZ2?.data?.content) ? histZ2.data.content : []),
-      ...(Array.isArray(histZ3?.data?.content) ? histZ3.data.content : []),
-    ];
-
-    if (latestItems.length > 0 || historyItems.length > 0) {
-      loadedRealBackendIoT = true;
-      const sensorOrder: Record<string, number> = {
-        TEMPERATURE: 1,
-        HUMIDITY: 2,
-        SOIL_MOISTURE: 3,
-        LIGHT: 4,
-        CO2: 5,
-      };
-
-      interface UnifiedSensorRecord {
-        zoneId: number;
-        sensorCode: string;
-        sensorType: string;
-        value: number;
-        unit?: string;
-        batteryLevel?: number;
-        timestampStr: string;
-        latitude?: number;
-        longitude?: number;
-      }
-
-      const unifiedMap = new Map<string, UnifiedSensorRecord>();
-
-      for (const item of latestItems) {
-        if (typeof item.latestValue !== 'number') continue;
-        const ts = formatLocalDateTimeStr(item.lastUpdated);
-        const key = `${item.sensorCode}|${ts}`;
-        unifiedMap.set(key, {
-          zoneId: item.zoneId,
-          sensorCode: item.sensorCode,
-          sensorType: item.sensorType,
-          value: item.latestValue,
-          unit: item.unit,
-          batteryLevel: item.batteryLevel,
-          timestampStr: ts,
-          latitude: item.latitude,
-          longitude: item.longitude,
-        });
-      }
-
-      for (const h of historyItems) {
-        if (typeof h.value !== 'number') continue;
-        const ts = formatLocalDateTimeStr(h.recordedAt);
-        const key = `${h.sensorCode}|${ts}`;
-        if (!unifiedMap.has(key)) {
-          unifiedMap.set(key, {
-            zoneId: h.zoneId,
-            sensorCode: h.sensorCode,
-            sensorType: h.sensorType,
-            value: h.value,
-            unit: h.unit,
-            batteryLevel: h.batteryLevel,
-            timestampStr: ts,
-          });
-        }
-      }
-
-      // Sắp xếp khoa học: theo Zone (1→3) → Thời gian mới nhất lên đầu → Thứ tự chuẩn TEMP, HUM, SOIL, LIGHT
-      const sortedRecords = [...unifiedMap.values()].sort((a, b) => {
-        if (a.zoneId !== b.zoneId) return a.zoneId - b.zoneId;
-        if (a.timestampStr !== b.timestampStr) {
-          return b.timestampStr.localeCompare(a.timestampStr);
-        }
-        return (sensorOrder[a.sensorType] ?? 9) - (sensorOrder[b.sensorType] ?? 9);
-      });
-
-      const seqByZone: Record<number, number> = {};
-      const maxRowsPerZone = 20;
-
-      for (const rec of sortedRecords) {
-        const currentSeq = (seqByZone[rec.zoneId] ?? 0) + 1;
-        if (currentSeq > maxRowsPerZone) continue;
-        seqByZone[rec.zoneId] = currentSeq;
-
-        const { zoneTag, zoneTitle, uavCode } = mapSensorZoneDisplay(rec.zoneId);
-        const valleyCoord = IOT_VALLEY_SENSOR_COORDS[rec.sensorCode];
-        const lat = valleyCoord ? valleyCoord.lat : (rec.latitude ?? 11.9396);
-        const lng = valleyCoord ? valleyCoord.lng : (rec.longitude ?? 108.4662);
-        const metricMeta = describeSensorMetric(rec.sensorType, rec.value, rec.unit);
-        const bat = Math.round(rec.batteryLevel ?? 94);
-
-        // Chỉ đánh giá vượt ngưỡng dựa trên chính giá trị đo của cảm biến đó so với cột Ngưỡng chuẩn
-        const isCritical = metricMeta.isCritical;
-        const isWarning = !isCritical && metricMeta.outOfRange;
-
-        rows.push({
-          id: `IOT-Z${rec.zoneId}-${String(currentSeq).padStart(3, '0')}`,
-          datasetType: 'SENSOR_TELEMETRY',
-          timestamp: rec.timestampStr,
-          zoneName: zoneTitle,
-          sourceCode: rec.sensorCode,
-          categoryLabel: metricMeta.categoryLabel,
-          primaryMetric: metricMeta.primaryMetric,
-          secondaryMetric: metricMeta.secondaryMetric,
-          statusLabel: isCritical
-            ? 'Vượt ngưỡng Nguy hiểm (CRITICAL)'
-            : isWarning
-              ? 'Cảnh báo Ngưỡng (WARNING)'
-              : 'An toàn (NORMAL)',
-          severityLevel: isCritical ? 'CRITICAL' : isWarning ? 'WARNING' : 'NORMAL',
-          gpsCoordinates: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
-          operatorOrNote: `Thu thập qua ${uavCode} | Pin cọc cảm biến: ${bat}%`,
-          rawValues: {
-            zoneTag,
-            sensorCode: rec.sensorCode,
-            sensorType: rec.sensorType,
-            value: rec.value,
-            unit: rec.unit ?? '',
-          },
-        });
-      }
-    }
-  } catch {
-    // Fallback xuống cảm biến local nếu Backend chưa khởi chạy
+  // 4.1. Lấy DỮ LIỆU GÓI TIN CẢM BIẾN MỚI NHẤT TỪ BACKEND (/sensor-data/latest)
+  // Mỗi trạm (4 trạm/khu vực) = 1 gói tin hoàn chỉnh gồm đủ 5 chỉ số: Nhiệt độ, Độ ẩm KK, Độ ẩm đất, Ánh sáng, Độ pH
+  const backendSensorRows = await fetchLatestSensorTelemetryRows();
+  const loadedRealBackendIoT = backendSensorRows.length > 0;
+  if (loadedRealBackendIoT) {
+    rows.push(...backendSensorRows);
   }
 
-  // Fallback nếu Backend đang tắt: lấy từ Redux sensorRealtime với mốc giờ VN lệch nhau tự nhiên
+  // Fallback nếu Backend đang tắt: lấy từ Redux sensorRealtime
   if (!loadedRealBackendIoT) {
     const activeSensors =
       liveSensors && liveSensors.length > 0 ? liveSensors : generateInitialSensors();
-    activeSensors.forEach((s, idx) => {
-      const r = s.readings;
-      const { zoneTag, zoneTitle, uavCode } = mapSensorZoneDisplay(s.zoneId);
-      const ts = formatLocalDateTimeStr(new Date(), -idx * 3);
-      const rawVal =
-        s.sensorType === 'TEMPERATURE'
-          ? r.temperature
-          : s.sensorType === 'HUMIDITY'
-            ? r.airHumidity
-            : s.sensorType === 'SOIL_MOISTURE'
-              ? r.soilMoisture
-              : s.sensorType === 'LIGHT'
-                ? r.light
-                : r.co2;
-      const metricMeta = describeSensorMetric(s.sensorType, rawVal);
-
-      rows.push({
-        id: `IOT-LOCAL-${s.sensorCode}`,
-        datasetType: 'SENSOR_TELEMETRY',
-        timestamp: ts,
-        zoneName: zoneTitle,
-        sourceCode: s.sensorCode,
-        categoryLabel: metricMeta.categoryLabel,
-        primaryMetric: metricMeta.primaryMetric,
-        secondaryMetric: metricMeta.secondaryMetric,
-        statusLabel: metricMeta.outOfRange ? 'Cảnh báo Ngưỡng (WARNING)' : 'An toàn (NORMAL)',
-        severityLevel: metricMeta.outOfRange ? 'WARNING' : 'NORMAL',
-        gpsCoordinates: `${s.location.lat.toFixed(5)}, ${s.location.lng.toFixed(5)}`,
-        operatorOrNote: `Thu thập qua ${uavCode} | Pin cọc cảm biến: ${Math.round(s.battery)}%`,
-        rawValues: { zoneTag, sensorCode: s.sensorCode, value: rawVal },
-      });
-    });
+    rows.push(...buildSensorRowsFromNodes(activeSensors));
   }
 
   // 4.2. Dữ liệu Cảnh báo Vượt ngưỡng từ Sprint 6 (ALERT_REPORT - LTJ-29 / LTJ-37)
@@ -1305,119 +1682,38 @@ export async function buildExportPreviewDataset(
     // Fallback static alert rows if needed
   }
 
-  // 4.3. Dữ liệu Lịch sử Đồng bộ Offline UAV từ Sprint 5 (UAV_OFFLINE_SYNC - LTJ-24 / LTJ-25)
-  const syncSamples: NormalizedExportRow[] = [
-    {
-      id: 'SYNC-2026-101',
-      datasetType: 'UAV_OFFLINE_SYNC',
-      timestamp: '2026-11-18 14:22:10',
-      zoneName: 'Khu B - Cánh đồng Rau Thủy canh & Trạm Khí tượng',
-      sourceCode: 'UAV-002 → GW-DALAT-02',
-      categoryLabel: 'iot/ltj/sync/bulk (10 rec/batch)',
-      primaryMetric: '120 / 120 bản ghi',
-      secondaryMetric: '12 lô Bulk (0 trùng lặp)',
-      statusLabel: 'Thành công (COMPLETED)',
-      severityLevel: 'NORMAL',
-      gpsCoordinates: '11.9365, 108.4521',
-      operatorOrNote: 'DB: iot_offline.db | SHA256: 9f4e2a8c...d17b | Thời gian đồng bộ: 1.84s',
-      rawValues: { totalRecords: 120, batches: 12, duplicates: 0 },
-    },
-    {
-      id: 'SYNC-2026-102',
-      datasetType: 'UAV_OFFLINE_SYNC',
-      timestamp: '2026-11-18 08:34:05',
-      zoneName: 'Khu A - Nhà kính Dâu tây Công nghệ cao',
-      sourceCode: 'UAV-001 → GW-DALAT-01',
-      categoryLabel: 'iot/ltj/sync/handshake/complete',
-      primaryMetric: '90 / 90 bản ghi',
-      secondaryMetric: '9 lô Bulk (2 lọc trùng F20)',
-      statusLabel: 'Thành công (COMPLETED)',
-      severityLevel: 'NORMAL',
-      gpsCoordinates: '11.9406, 108.4582',
-      operatorOrNote: 'DB: iot_offline.db | SHA256: 4b8c1d3e...a920 | Deduplication F20 hoàn tất.',
-      rawValues: { totalRecords: 90, batches: 9, duplicates: 2 },
-    },
-    {
-      id: 'SYNC-2026-103',
-      datasetType: 'UAV_OFFLINE_SYNC',
-      timestamp: '2026-11-18 16:29:15',
-      zoneName: 'Khu C - Vườn Ươm Giống & Cảm biến Đất sâu',
-      sourceCode: 'UAV-003 → GW-DALAT-03',
-      categoryLabel: 'iot/ltj/sync/bulk (Partial Retry)',
-      primaryMetric: '42 / 70 bản ghi',
-      secondaryMetric: '7 lô Bulk (28 lỗi CRC)',
-      statusLabel: 'Cần đồng bộ lại (PARTIAL)',
-      severityLevel: 'CRITICAL',
-      gpsCoordinates: '11.9322, 108.4614',
-      operatorOrNote: 'DB: iot_offline_c3.db | Nhiễu sóng Lora làm gián đoạn lô #5-#7.',
-      rawValues: { totalRecords: 42, batches: 7, duplicates: 0 },
-    },
-  ];
-  rows.push(...syncSamples);
-
-  // 4.4. Dữ liệu Chi tiết Điểm bay Waypoints & Note Mission của từng chuyến bay (MISSION_FLIGHT_NOTES)
-  for (const rev of reviews) {
-    const totalWps = rev.waypointAudits.length;
-    rev.waypointAudits.forEach((wp, wpIdx) => {
-      const fallbackSecOffset = -(totalWps - 1 - wpIdx) * 6;
-      const wpTimestamp = wp.reachedTimestamp
-        ? formatLocalDateTimeStr(wp.reachedTimestamp)
-        : formatLocalDateTimeStr(rev.completedAt || rev.startedAt, fallbackSecOffset);
+  // 4.3. Dữ liệu Lịch sử Đồng bộ Offline UAV thực tế từ Backend (/uav-sync/sessions)
+  try {
+    const { sessions: realSyncSessions } = await fetchUavSyncHistory([], []);
+    for (const s of realSyncSessions) {
+      const syncTs = s.completedAt || s.lastBatchAt || s.handshakeAt || s.flightEndTime;
       rows.push({
-        id: `${rev.uavId}-WP${wp.sequenceNumber}`,
-        datasetType: 'MISSION_FLIGHT_NOTES',
-        timestamp: wpTimestamp,
-        zoneName: `${rev.missionCode} · ${rev.zoneName}`,
-        sourceCode: `${rev.uavId} (Điểm #${wp.sequenceNumber})`,
-        categoryLabel: `Điểm bay #${wp.sequenceNumber}: ${wp.label}`,
-        primaryMetric: `Đã thu ${wp.sensorPacketsCollected} gói cảm biến · Cao ${wp.actualAltitudeM}m · Tốc độ ${wp.actualSpeedMS}m/s`,
-        secondaryMetric: `Pin cuối ${rev.endBatteryPercent}% · Tổng thu cả tuyến: ${rev.totalSensorPackets} gói`,
+        id: s.syncSessionId || `SYNC-${s.id}`,
+        datasetType: 'UAV_OFFLINE_SYNC',
+        timestamp: formatLocalDateTimeStr(syncTs),
+        zoneName: s.zoneName || mapSensorZoneDisplay(s.zoneId || 1).zoneTitle,
+        sourceCode: s.uavId,
+        categoryLabel: 'iot/ltj/sync/bulk',
+        primaryMetric: `${s.syncedRecords} / ${s.totalRecords} gói tin`,
+        secondaryMetric: `${s.batchCount} lô`,
         statusLabel:
-          wp.executionStatus === 'REACHED'
-            ? 'Đã bay qua (COMPLETED)'
-            : wp.executionStatus === 'SKIPPED_ERROR'
-              ? 'Lỗi thu thập (ERROR)'
-              : 'Đang chờ (PENDING)',
-        severityLevel: wp.executionStatus === 'SKIPPED_ERROR' ? 'CRITICAL' : 'NORMAL',
-        gpsCoordinates: `${wp.actualLat.toFixed(5)}, ${wp.actualLng.toFixed(5)}`,
-        operatorOrNote: `Nhiệm vụ: ${rev.missionTitle} (${rev.completedWaypoints}/${rev.totalWaypoints} điểm)`,
-        rawValues: {
-          missionId: rev.missionId,
-          uavId: rev.uavId,
-          score: rev.overallScore,
-          battery: rev.endBatteryPercent,
-        },
-      });
-    });
-
-    for (const note of rev.fieldNotesSummary) {
-      rows.push({
-        id: note.id,
-        datasetType: 'MISSION_FLIGHT_NOTES',
-        timestamp: formatLocalDateTimeStr(note.createdAt),
-        zoneName: `${rev.missionCode} · ${rev.zoneName}`,
-        sourceCode: `${rev.uavId} (${note.waypointLabel ? note.waypointLabel.split(':')[0] : 'Toàn tuyến'})`,
-        categoryLabel: `Ghi chú: ${note.title}`,
-        primaryMetric: `Pin lúc ghi ${note.batterySnapshotPercent ?? rev.endBatteryPercent}% · Điểm ${rev.overallScore}/100`,
-        secondaryMetric: `Sai số GPS: ±${rev.avgGpsDriftMeters}m`,
-        statusLabel: MISSION_REVIEW_DECISION_META[rev.reviewDecision].shortLabel,
-        severityLevel:
-          note.severity === 'URGENT'
-            ? 'CRITICAL'
-            : note.severity === 'IMPORTANT'
-              ? 'WARNING'
-              : 'NORMAL',
-        gpsCoordinates: note.gpsSnapshot,
-        operatorOrNote: `[${note.authorName}] ${note.content}`,
-        rawValues: {
-          missionId: rev.missionId,
-          uavId: rev.uavId,
-          score: rev.overallScore,
-          battery: note.batterySnapshotPercent ?? rev.endBatteryPercent,
-        },
+          s.status === 'COMPLETED'
+            ? 'Thành công (COMPLETED)'
+            : s.status === 'PARTIAL'
+              ? 'Cần đồng bộ lại (PARTIAL)'
+              : s.status,
+        severityLevel: s.status === 'COMPLETED' ? 'NORMAL' : 'CRITICAL',
+        gpsCoordinates: '—',
+        operatorOrNote: s.errorMessage || `Đồng bộ từ bộ nhớ đệm UAV ${s.uavId} qua MQTT Broker.`,
+        rawValues: { totalRecords: s.totalRecords, syncedRecords: s.syncedRecords, batches: s.batchCount },
       });
     }
+  } catch {
+    // Bỏ qua nếu Backend chưa có lịch sử sync
   }
+
+  // 4.4. Dữ liệu Chi tiết Điểm bay Waypoints & Note Mission của từng chuyến bay (MISSION_FLIGHT_NOTES)
+  rows.push(...buildMissionFlightNoteRows(reviews));
 
   return rows;
 }
@@ -1458,7 +1754,7 @@ function generateMultiSheetExcelXml(
   reviews: MissionReviewRecord[],
   singleFlightSensorRows: NormalizedExportRow[] = []
 ): { xmlContent: string; sheetCount: number } {
-  const nowStr = new Date().toLocaleString('vi-VN');
+  const nowStr = formatLocalDateTimeStr(new Date());
   const resolveColumnsForDataset = (
     datasetType: ExportDatasetType,
     applySelectedKeys: boolean
@@ -1533,6 +1829,236 @@ function generateMultiSheetExcelXml(
   </Worksheet>`;
   };
 
+  // Sheet gọn gàng cho 4 gói tin cảm biến (đủ 5 chỉ số mỗi gói) - Dễ nhìn & tra cứu ngay
+  const buildSensorPacketWorksheetXml = (
+    sheetName: string,
+    bannerTitle: string,
+    metaLine: string,
+    packetRows: NormalizedExportRow[]
+  ): string => {
+    const colWidths = [48, 125, 165, 95, 95, 95, 105, 80, 70, 155, 140];
+    const colElements = colWidths
+      .map((w) => `<Column ss:AutoFitWidth="1" ss:Width="${w}"/>`)
+      .join('');
+
+    const headers = [
+      'STT',
+      'Mã Cảm biến',
+      'Thời gian nhận gói tin',
+      'Nhiệt độ (°C)',
+      'Độ ẩm KK (%)',
+      'Độ ẩm đất (%)',
+      'Ánh sáng (lux)',
+      'Độ pH',
+      'Pin (%)',
+      'Đánh giá',
+      'Tọa độ GPS',
+    ];
+    const headerCells = headers
+      .map((h) => `<Cell ss:StyleID="sTableHeader"><Data ss:Type="String">${escapeXml(h)}</Data></Cell>`)
+      .join('');
+
+    const numOrDashCell = (val: unknown, styleId: string, numStyleId: string): string => {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        return `<Cell ss:StyleID="${numStyleId}"><Data ss:Type="Number">${val}</Data></Cell>`;
+      }
+      return `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">—</Data></Cell>`;
+    };
+
+    let sumTemp = 0, cntTemp = 0;
+    let sumHum = 0, cntHum = 0;
+    let sumSoil = 0, cntSoil = 0;
+    let sumLight = 0, cntLight = 0;
+    let sumPh = 0, cntPh = 0;
+    let sumBat = 0, cntBat = 0;
+    let collectedPackets = 0;
+
+    const dataRowsXml = packetRows
+      .map((row, idx) => {
+        const rv = row.rawValues ?? {};
+        const hasData = rv.hasData === 1;
+        if (hasData) collectedPackets++;
+
+        const styleId =
+          row.severityLevel === 'CRITICAL'
+            ? 'sCellCritical'
+            : row.severityLevel === 'WARNING'
+              ? 'sCellWarning'
+              : 'sCellNormal';
+        const intStyleId =
+          row.severityLevel === 'CRITICAL'
+            ? 'sNumCritical'
+            : row.severityLevel === 'WARNING'
+              ? 'sNumWarning'
+              : 'sNumNormal';
+        const dec1StyleId =
+          row.severityLevel === 'CRITICAL'
+            ? 'sDec1Critical'
+            : row.severityLevel === 'WARNING'
+              ? 'sDec1Warning'
+              : 'sDec1Normal';
+        const dec2StyleId =
+          row.severityLevel === 'CRITICAL'
+            ? 'sDec2Critical'
+            : row.severityLevel === 'WARNING'
+              ? 'sDec2Warning'
+              : 'sDec2Normal';
+
+        const temp = typeof rv.temperature === 'number' ? rv.temperature : null;
+        const hum = typeof rv.humidity === 'number' ? rv.humidity : null;
+        const soil = typeof rv.soilMoisture === 'number' ? rv.soilMoisture : null;
+        const light = typeof rv.light === 'number' ? rv.light : null;
+        const ph = typeof rv.ph === 'number' ? rv.ph : null;
+        const bat = typeof rv.battery === 'number' ? rv.battery : null;
+
+        if (temp !== null) { sumTemp += temp; cntTemp++; }
+        if (hum !== null) { sumHum += hum; cntHum++; }
+        if (soil !== null) { sumSoil += soil; cntSoil++; }
+        if (light !== null) { sumLight += light; cntLight++; }
+        if (ph !== null) { sumPh += ph; cntPh++; }
+        if (hasData && bat !== null) { sumBat += bat; cntBat++; }
+
+        const cells = [
+          `<Cell ss:StyleID="${intStyleId}"><Data ss:Type="Number">${idx + 1}</Data></Cell>`,
+          `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(sanitizeSpreadsheetCell(row.sourceCode))}</Data></Cell>`,
+          `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(sanitizeSpreadsheetCell(row.timestamp))}</Data></Cell>`,
+          numOrDashCell(temp, styleId, dec1StyleId),
+          numOrDashCell(hum, styleId, dec1StyleId),
+          numOrDashCell(soil, styleId, dec1StyleId),
+          numOrDashCell(light, styleId, intStyleId),
+          numOrDashCell(ph, styleId, dec2StyleId),
+          hasData ? numOrDashCell(bat, styleId, intStyleId) : `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">—</Data></Cell>`,
+          `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(sanitizeSpreadsheetCell(row.statusLabel))}</Data></Cell>`,
+          `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(sanitizeSpreadsheetCell(row.gpsCoordinates))}</Data></Cell>`,
+        ].join('');
+        return `<Row ss:Height="24">${cells}</Row>`;
+      })
+      .join('\n');
+
+    const avgRowXml =
+      packetRows.length > 0
+        ? `<Row ss:Height="24">
+        <Cell ss:MergeAcross="2" ss:StyleID="sSummaryRow"><Data ss:Type="String">Tổng hợp trung bình (${collectedPackets}/${packetRows.length} gói tin đã nhận)</Data></Cell>
+        ${numOrDashCell(cntTemp > 0 ? Number((sumTemp / cntTemp).toFixed(1)) : null, 'sSummaryRow', 'sSummaryDec1')}
+        ${numOrDashCell(cntHum > 0 ? Number((sumHum / cntHum).toFixed(1)) : null, 'sSummaryRow', 'sSummaryDec1')}
+        ${numOrDashCell(cntSoil > 0 ? Number((sumSoil / cntSoil).toFixed(1)) : null, 'sSummaryRow', 'sSummaryDec1')}
+        ${numOrDashCell(cntLight > 0 ? Math.round(sumLight / cntLight) : null, 'sSummaryRow', 'sSummaryNum')}
+        ${numOrDashCell(cntPh > 0 ? Number((sumPh / cntPh).toFixed(2)) : null, 'sSummaryRow', 'sSummaryDec2')}
+        ${numOrDashCell(cntBat > 0 ? Math.round(sumBat / cntBat) : null, 'sSummaryRow', 'sSummaryNum')}
+        <Cell ss:MergeAcross="1" ss:StyleID="sSummaryRow"><Data ss:Type="String">${escapeXml(packetRows[0]?.zoneName ?? '')}</Data></Cell>
+      </Row>`
+        : '';
+
+    return `
+  <Worksheet ss:Name="${escapeXml(sheetName.slice(0, 31))}">
+    <Table ss:DefaultRowHeight="22">
+      ${colElements}
+      <Row ss:Height="28">
+        <Cell ss:MergeAcross="10" ss:StyleID="sTitleBanner">
+          <Data ss:Type="String">${escapeXml(bannerTitle)}</Data>
+        </Cell>
+      </Row>
+      <Row ss:Height="22">
+        <Cell ss:MergeAcross="10" ss:StyleID="sMetaRow">
+          <Data ss:Type="String">${escapeXml(metaLine)}</Data>
+        </Cell>
+      </Row>
+      <Row ss:Height="26">${headerCells}</Row>
+      ${dataRowsXml}
+      ${avgRowXml}
+    </Table>
+  </Worksheet>`;
+  };
+
+  // Sheet 2 gọn cho Chuyến bay đơn lẻ (Thông tin chuyến bay + Điểm bay Waypoints)
+  const buildCompactMissionWorksheetXml = (
+    targetRev: MissionReviewRecord,
+    waypointRows: NormalizedExportRow[]
+  ): string => {
+    const summaryHeaders = [
+      'Mã Mission',
+      'Tên Nhiệm vụ',
+      'Khu vực (Zone)',
+      'UAV',
+      'Trạng thái',
+      'Waypoints',
+      'Pin cuối (%)',
+      'Điểm chất lượng',
+    ];
+    const summaryHeaderCells = summaryHeaders
+      .map((h) => `<Cell ss:StyleID="sTableHeader"><Data ss:Type="String">${escapeXml(h)}</Data></Cell>`)
+      .join('');
+    const summaryValues = [
+      targetRev.missionCode,
+      targetRev.missionTitle,
+      targetRev.zoneName,
+      targetRev.uavId,
+      targetRev.operationalState,
+      `${targetRev.completedWaypoints}/${targetRev.totalWaypoints}`,
+      `${targetRev.endBatteryPercent}%`,
+      `${targetRev.overallScore}/100 (${targetRev.qualityGrade})`,
+    ]
+      .map((v) => `<Cell ss:StyleID="sCellNormal"><Data ss:Type="String">${escapeXml(sanitizeSpreadsheetCell(v))}</Data></Cell>`)
+      .join('');
+
+    const wpHeaders = ['Điểm #', 'Thời gian', 'Tọa độ GPS', 'Độ cao (m)', 'Tốc độ (m/s)', 'Trạng thái', 'Ghi chú', 'Mã'];
+    const wpHeaderCells = wpHeaders
+      .map((h) => `<Cell ss:StyleID="sTableHeader"><Data ss:Type="String">${escapeXml(h)}</Data></Cell>`)
+      .join('');
+
+    const wpRowsXml = waypointRows
+      .filter((r) => String(r.id).includes('-WP'))
+      .map((r, idx) => {
+        const rv = r.rawValues ?? {};
+        const styleId = r.severityLevel === 'CRITICAL' ? 'sCellCritical' : 'sCellNormal';
+        const intStyleId = r.severityLevel === 'CRITICAL' ? 'sNumCritical' : 'sNumNormal';
+        const decStyleId = r.severityLevel === 'CRITICAL' ? 'sDec1Critical' : 'sDec1Normal';
+        const seqNum = typeof rv.seq === 'number' ? rv.seq : idx + 1;
+        const altCell =
+          typeof rv.altitudeM === 'number'
+            ? `<Cell ss:StyleID="${decStyleId}"><Data ss:Type="Number">${rv.altitudeM}</Data></Cell>`
+            : `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">—</Data></Cell>`;
+        const spdCell =
+          typeof rv.speedMS === 'number'
+            ? `<Cell ss:StyleID="${decStyleId}"><Data ss:Type="Number">${rv.speedMS}</Data></Cell>`
+            : `<Cell ss:StyleID="${styleId}"><Data ss:Type="String">—</Data></Cell>`;
+        return `<Row ss:Height="22">
+          <Cell ss:StyleID="${intStyleId}"><Data ss:Type="Number">${seqNum}</Data></Cell>
+          <Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(r.timestamp)}</Data></Cell>
+          <Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(r.gpsCoordinates)}</Data></Cell>
+          ${altCell}
+          ${spdCell}
+          <Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(r.statusLabel)}</Data></Cell>
+          <Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(sanitizeSpreadsheetCell(r.categoryLabel))}</Data></Cell>
+          <Cell ss:StyleID="${styleId}"><Data ss:Type="String">${escapeXml(r.id)}</Data></Cell>
+        </Row>`;
+      })
+      .join('\n');
+
+    return `
+  <Worksheet ss:Name="2_TomTatChuyenBay">
+    <Table ss:DefaultRowHeight="22">
+      <Column ss:Width="95"/><Column ss:Width="200"/><Column ss:Width="180"/><Column ss:Width="115"/>
+      <Column ss:Width="115"/><Column ss:Width="95"/><Column ss:Width="150"/><Column ss:Width="115"/>
+      <Row ss:Height="28">
+        <Cell ss:MergeAcross="7" ss:StyleID="sTitleBanner">
+          <Data ss:Type="String">TÓM TẮT CHUYẾN BAY &amp; LỘ TRÌNH WAYPOINTS — ${escapeXml(targetRev.uavId)}</Data>
+        </Cell>
+      </Row>
+      <Row ss:Height="22">
+        <Cell ss:MergeAcross="7" ss:StyleID="sMetaRow">
+          <Data ss:Type="String">Nhiệm vụ: ${escapeXml(targetRev.missionTitle)} | Ngày trích xuất: ${escapeXml(nowStr)}</Data>
+        </Cell>
+      </Row>
+      <Row ss:Height="24">${summaryHeaderCells}</Row>
+      <Row ss:Height="24">${summaryValues}</Row>
+      <Row ss:Height="14"/>
+      <Row ss:Height="24">${wpHeaderCells}</Row>
+      ${wpRowsXml}
+    </Table>
+  </Worksheet>`;
+  };
+
   // Sheet đặc biệt tổng kết Nghiệm thu Mission (F17)
   const buildMissionReviewWorksheetXml = (): string => {
     const headers = [
@@ -1544,12 +2070,9 @@ function generateMultiSheetExcelXml(
       'Kết quả Nghiệm thu (F17)',
       'Điểm Chất lượng',
       'Hạng',
-      'Waypoints Hoàn thành',
-      'Quãng đường (m)',
-      'Pin Tiêu thụ (%)',
-      'Sai số GPS TB (m)',
-      'Người Ký duyệt',
-      'Nhận xét Nghiệm thu & Hành động Khắc phục',
+      'Waypoints',
+      'Pin cuối (%)',
+      'Nhận xét Nghiệm thu',
     ];
 
     const headerCells = headers
@@ -1571,17 +2094,14 @@ function generateMultiSheetExcelXml(
           rev.missionCode,
           rev.missionTitle,
           rev.zoneName,
-          `${rev.uavId} (${rev.uavName})`,
+          rev.uavId,
           rev.operationalState,
           MISSION_REVIEW_DECISION_META[rev.reviewDecision].label,
           `${rev.overallScore}/100`,
           rev.qualityGrade,
-          `${rev.completedWaypoints}/${rev.totalWaypoints} (Lỗi: ${rev.errorWaypoints})`,
-          `${rev.actualDistanceM}m (KH: ${rev.plannedDistanceM}m)`,
-          `${rev.startBatteryPercent}% → ${rev.endBatteryPercent}% (-${rev.batteryConsumedPercent}%)`,
-          `±${rev.avgGpsDriftMeters}m (Max: ${rev.maxGpsDriftMeters}m)`,
-          `${rev.reviewerName} (${rev.reviewerRole})`,
-          `${rev.reviewSummaryNote} | Khắc phục: ${rev.correctiveActionPlan}`,
+          `${rev.completedWaypoints}/${rev.totalWaypoints}`,
+          `${rev.endBatteryPercent}%`,
+          rev.reviewSummaryNote,
         ]
           .map(
             (val) =>
@@ -1593,20 +2113,19 @@ function generateMultiSheetExcelXml(
       .join('\n');
 
     return `
-  <Worksheet ss:Name="1_NghiemThuMission_F17">
+  <Worksheet ss:Name="2_TongQuanChuyenBay">
     <Table ss:DefaultRowHeight="20">
-      <Column ss:Width="110"/><Column ss:Width="210"/><Column ss:Width="180"/><Column ss:Width="150"/>
-      <Column ss:Width="115"/><Column ss:Width="165"/><Column ss:Width="105"/><Column ss:Width="65"/>
-      <Column ss:Width="135"/><Column ss:Width="140"/><Column ss:Width="145"/><Column ss:Width="135"/>
-      <Column ss:Width="170"/><Column ss:Width="340"/>
+      <Column ss:Width="105"/><Column ss:Width="210"/><Column ss:Width="185"/><Column ss:Width="120"/>
+      <Column ss:Width="110"/><Column ss:Width="160"/><Column ss:Width="105"/><Column ss:Width="60"/>
+      <Column ss:Width="95"/><Column ss:Width="90"/><Column ss:Width="280"/>
       <Row ss:Height="28">
-        <Cell ss:MergeAcross="13" ss:StyleID="sTitleBanner">
-          <Data ss:Type="String">BÁO CÁO TỔNG KẾT &amp; NGHIỆM THU NHIỆM VỤ BAY UAV (F17 - MISSION REVIEW REPORT)</Data>
+        <Cell ss:MergeAcross="10" ss:StyleID="sTitleBanner">
+          <Data ss:Type="String">TỔNG KẾT &amp; NGHIỆM THU NHIỆM VỤ BAY UAV (F17)</Data>
         </Cell>
       </Row>
       <Row ss:Height="20">
-        <Cell ss:MergeAcross="13" ss:StyleID="sMetaRow">
-          <Data ss:Type="String">Dự án SmartFarm IoT &amp; UAV Platform | Sprint 8 - Task LTJ-39 | Ngày trích xuất: ${escapeXml(nowStr)}</Data>
+        <Cell ss:MergeAcross="10" ss:StyleID="sMetaRow">
+          <Data ss:Type="String">SmartFarm IoT &amp; UAV Platform | Ngày trích xuất: ${escapeXml(nowStr)}</Data>
         </Cell>
       </Row>
       <Row ss:Height="24">${headerCells}</Row>
@@ -1619,32 +2138,28 @@ function generateMultiSheetExcelXml(
   let sheetCount = 1;
 
   if (config.datasetType === 'FULL_WORKBOOK') {
-    sheetCount = 5;
+    const sensorRows = filteredRows.filter((r) => r.datasetType === 'SENSOR_TELEMETRY');
+    const collectedCount = sensorRows.filter((r) => r.rawValues?.hasData === 1).length;
+    sheetCount = 4;
     worksheetsXml = [
+      buildSensorPacketWorksheetXml(
+        '1_GoiTinCamBien_UAV',
+        'DỮ LIỆU GÓI TIN CẢM BIẾN UAV THU THẬP (4 GÓI / KHU VỰC · 5 CHỈ SỐ)',
+        `Ngày xuất: ${nowStr} | Khu vực: ${config.zoneFilter} | Đã thu: ${collectedCount}/${sensorRows.length} gói tin cảm biến`,
+        sensorRows
+      ),
       buildMissionReviewWorksheetXml(),
       buildDataWorksheetXml(
-        '2_DuLieuCamBien_F11',
-        'BẢNG TRÍCH XUẤT DỮ LIỆU CẢM BIẾN & QUAN TRẮC VI KHÍ HẬU (F11)',
-        filteredRows.filter((r) => r.datasetType === 'SENSOR_TELEMETRY'),
-        resolveColumnsForDataset('SENSOR_TELEMETRY', false)
-      ),
-      buildDataWorksheetXml(
-        '3_CanhBaoVuotNguong_F08',
-        'BẢNG TỔNG HỢP CẢNH BÁO VƯỢT NGƯỠNG & BIÊN BẢN XỬ LÝ (F08 / F11)',
+        '3_CanhBao_F08',
+        'BẢNG TỔNG HỢP CẢNH BÁO VƯỢT NGƯỠNG (F08)',
         filteredRows.filter((r) => r.datasetType === 'ALERT_REPORT'),
         resolveColumnsForDataset('ALERT_REPORT', false)
       ),
       buildDataWorksheetXml(
-        '4_LichSuSyncUAV_F20',
-        'LỊCH SỬ ĐỒNG BỘ DỮ LIỆU NGOẠI TUYẾN UAV SQLITE → MQTT BULK (F20)',
+        '4_LichSuSyncUAV',
+        'LỊCH SỬ ĐỒNG BỘ DỮ LIỆU UAV → BROKER',
         filteredRows.filter((r) => r.datasetType === 'UAV_OFFLINE_SYNC'),
         resolveColumnsForDataset('UAV_OFFLINE_SYNC', false)
-      ),
-      buildDataWorksheetXml(
-        '5_NhatKyNoteMission_F16',
-        'NHẬT KÝ GIÁM SÁT CHUYẾN BAY & NOTE MISSION THỦ CÔNG KÈM GPS SNAPSHOT (F15 / F16)',
-        filteredRows.filter((r) => r.datasetType === 'MISSION_FLIGHT_NOTES'),
-        resolveColumnsForDataset('MISSION_FLIGHT_NOTES', false)
       ),
     ].join('\n');
   } else if (
@@ -1654,27 +2169,30 @@ function generateMultiSheetExcelXml(
     reviews.length > 0
   ) {
     const targetRev = reviews[0];
-    sheetCount = singleFlightSensorRows.length > 0 ? 3 : 2;
-    const sheets = [
-      buildMissionReviewWorksheetXml(),
-      buildDataWorksheetXml(
-        '2_HanhTrinh_Waypoints',
-        `CHI TIẾT LỘ TRÌNH WAYPOINTS & GHI CHÚ THỰC ĐỊA — ${targetRev.uavId} (${targetRev.missionTitle})`,
-        filteredRows,
-        resolveColumnsForDataset('MISSION_FLIGHT_NOTES', false)
-      ),
-    ];
+    const collectedCount = singleFlightSensorRows.filter((r) => r.rawValues?.hasData === 1).length;
+    const sheets: string[] = [];
     if (singleFlightSensorRows.length > 0) {
       sheets.push(
-        buildDataWorksheetXml(
-          '3_DuLieuCamBien_ThuDuoc',
-          `DỮ LIỆU CẢM BIẾN MÔI TRƯỜNG THU THẬP TẠI ${targetRev.zoneName.toUpperCase()} (${targetRev.uavId})`,
-          singleFlightSensorRows,
-          resolveColumnsForDataset('SENSOR_TELEMETRY', false)
+        buildSensorPacketWorksheetXml(
+          '1_GoiTinCamBien_UAV',
+          `GÓI TIN CẢM BIẾN THU ĐƯỢC — ${targetRev.uavId} (${targetRev.zoneName.toUpperCase()})`,
+          `Nhiệm vụ: ${targetRev.missionTitle} | Trạng thái: ${targetRev.operationalState} | Pin cuối: ${targetRev.endBatteryPercent}% | Đã thu: ${collectedCount}/${singleFlightSensorRows.length} gói tin | Ngày xuất: ${nowStr}`,
+          singleFlightSensorRows
         )
       );
     }
+    sheets.push(buildCompactMissionWorksheetXml(targetRev, filteredRows));
+    sheetCount = sheets.length;
     worksheetsXml = sheets.join('\n');
+  } else if (config.datasetType === 'SENSOR_TELEMETRY') {
+    const collectedCount = filteredRows.filter((r) => r.rawValues?.hasData === 1).length;
+    sheetCount = 1;
+    worksheetsXml = buildSensorPacketWorksheetXml(
+      '1_GoiTinCamBien_UAV',
+      'BẢNG GÓI TIN CẢM BIẾN 5 CHỈ SỐ (NHIỆT ĐỘ · ẨM KK · ẨM ĐẤT · ÁNH SÁNG · ĐỘ PH)',
+      `Ngày xuất: ${nowStr} | Khu vực: ${config.zoneFilter} | Đã thu: ${collectedCount}/${filteredRows.length} gói tin`,
+      filteredRows
+    );
   } else {
     const meta = EXPORT_DATASET_CATALOG[config.datasetType];
     worksheetsXml = buildDataWorksheetXml(
@@ -1750,6 +2268,82 @@ function generateMultiSheetExcelXml(
    </Borders>
    <Font ss:FontName="Segoe UI" ss:Size="10" ss:Bold="1" ss:Color="#991B1B"/>
    <Interior ss:Color="#FEE2E2" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="sNumNormal">
+   <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+   <Borders>
+    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+   </Borders>
+   <Font ss:FontName="Segoe UI" ss:Size="10" ss:Color="#0F172A"/>
+  </Style>
+  <Style ss:ID="sNumWarning">
+   <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+   <Borders>
+    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#FCD34D"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#FCD34D"/>
+    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#FCD34D"/>
+   </Borders>
+   <Font ss:FontName="Segoe UI" ss:Size="10" ss:Color="#92400E"/>
+   <Interior ss:Color="#FEF3C7" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="sNumCritical">
+   <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+   <Borders>
+    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#FCA5A5"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#FCA5A5"/>
+    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#FCA5A5"/>
+   </Borders>
+   <Font ss:FontName="Segoe UI" ss:Size="10" ss:Bold="1" ss:Color="#991B1B"/>
+   <Interior ss:Color="#FEE2E2" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="sSummaryRow">
+   <Alignment ss:Horizontal="Left" ss:Vertical="Center"/>
+   <Borders>
+    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#0284C7"/>
+    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#0284C7"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#BAE6FD"/>
+    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#BAE6FD"/>
+   </Borders>
+   <Font ss:FontName="Segoe UI" ss:Size="10" ss:Bold="1" ss:Color="#0C4A6E"/>
+   <Interior ss:Color="#E0F2FE" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="sSummaryNum">
+   <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+   <Borders>
+    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#0284C7"/>
+    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#0284C7"/>
+    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#BAE6FD"/>
+    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#BAE6FD"/>
+   </Borders>
+   <Font ss:FontName="Segoe UI" ss:Size="10" ss:Bold="1" ss:Color="#0C4A6E"/>
+   <Interior ss:Color="#E0F2FE" ss:Pattern="Solid"/>
+   <NumberFormat ss:Format="0"/>
+  </Style>
+  <Style ss:ID="sDec1Normal" ss:Parent="sNumNormal">
+   <NumberFormat ss:Format="0.0"/>
+  </Style>
+  <Style ss:ID="sDec1Warning" ss:Parent="sNumWarning">
+   <NumberFormat ss:Format="0.0"/>
+  </Style>
+  <Style ss:ID="sDec1Critical" ss:Parent="sNumCritical">
+   <NumberFormat ss:Format="0.0"/>
+  </Style>
+  <Style ss:ID="sDec2Normal" ss:Parent="sNumNormal">
+   <NumberFormat ss:Format="0.00"/>
+  </Style>
+  <Style ss:ID="sDec2Warning" ss:Parent="sNumWarning">
+   <NumberFormat ss:Format="0.00"/>
+  </Style>
+  <Style ss:ID="sDec2Critical" ss:Parent="sNumCritical">
+   <NumberFormat ss:Format="0.00"/>
+  </Style>
+  <Style ss:ID="sSummaryDec1" ss:Parent="sSummaryNum">
+   <NumberFormat ss:Format="0.0"/>
+  </Style>
+  <Style ss:ID="sSummaryDec2" ss:Parent="sSummaryNum">
+   <NumberFormat ss:Format="0.00"/>
   </Style>
  </Styles>
  ${worksheetsXml}
@@ -1918,76 +2512,70 @@ export const missionReviewExportApi = {
           )
           .map(mapLiveNoteToFieldNote);
 
-      const merged = storedReviews.map((rev) => {
-        const normalizedCode = rev.missionCode.startsWith('MSN-DALAT-')
-          ? rev.missionId
-          : rev.missionCode;
-        const liveMatch = liveSessions.find(
-          (s) =>
-            s.missionCode === normalizedCode ||
-            s.missionCode === rev.missionId ||
-            String(s.missionId) === rev.missionId ||
-            s.uavId === rev.uavId
-        );
-        const mappedNotes = matchNotesForMission(normalizedCode, rev.missionId);
+      if (liveSessions && liveSessions.length > 0) {
+        const mergedFromLive = liveSessions.map((session) => {
+          const rev =
+            storedReviews.find(
+              (r) =>
+                r.missionCode === session.missionCode ||
+                r.missionId === String(session.missionId) ||
+                r.missionId === session.missionCode
+            ) ??
+            storedReviews.find(
+              (r) => r.uavId.toUpperCase() === session.uavId.toUpperCase()
+            );
 
-        if (liveMatch) {
-          const liveSynced = buildPendingReviewFromSession(liveMatch);
-          const preserveSignedReview =
-            rev.reviewedAt !== null &&
-            liveMatch.missionName === rev.missionTitle &&
-            liveMatch.totalWaypoints === rev.totalWaypoints;
-
-          return {
-            ...liveSynced,
-            missionId: rev.missionId,
-            missionCode: normalizedCode,
-            endBatteryPercent: Math.round(liveMatch.batteryPercent),
-            reviewDecision: preserveSignedReview ? rev.reviewDecision : liveSynced.reviewDecision,
-            rubricScores: preserveSignedReview ? rev.rubricScores : liveSynced.rubricScores,
-            overallScore: preserveSignedReview ? rev.overallScore : liveSynced.overallScore,
-            qualityGrade: preserveSignedReview ? rev.qualityGrade : liveSynced.qualityGrade,
-            reviewerName: preserveSignedReview ? rev.reviewerName : liveSynced.reviewerName,
-            reviewerRole: preserveSignedReview ? rev.reviewerRole : liveSynced.reviewerRole,
-            reviewedAt: preserveSignedReview ? rev.reviewedAt : liveSynced.reviewedAt,
-            reviewSummaryNote: preserveSignedReview
-              ? rev.reviewSummaryNote
-              : liveSynced.reviewSummaryNote,
-            correctiveActionPlan: preserveSignedReview
-              ? rev.correctiveActionPlan
-              : liveSynced.correctiveActionPlan,
-            fieldNotesSummary: mappedNotes,
-          };
-        }
-
-        return {
-          ...rev,
-          missionCode: normalizedCode,
-          fieldNotesSummary: mappedNotes,
-        };
-      });
-
-      // Tự động tạo hồ sơ "Chờ duyệt" cho các phiên bay Sprint 7 chưa có trong Sprint 8 (VD: UAV-004 / MSN-2026-074)
-      const existingCodes = new Set(
-        merged.flatMap((r) => [r.missionCode, r.missionId])
-      );
-      for (const session of liveSessions) {
-        if (
-          !existingCodes.has(session.missionCode) &&
-          !existingCodes.has(String(session.missionId))
-        ) {
-          const pendingReview = buildPendingReviewFromSession(session);
-          pendingReview.fieldNotesSummary = matchNotesForMission(
+          const liveSynced = buildPendingReviewFromSession(session);
+          const mappedNotes = matchNotesForMission(
             session.missionCode,
             String(session.missionId)
           );
-          merged.push(pendingReview);
-          existingCodes.add(session.missionCode);
-        }
+
+          const preserveSignedReview =
+            Boolean(rev) &&
+            rev!.reviewedAt !== null &&
+            session.missionName === rev!.missionTitle &&
+            session.totalWaypoints === rev!.totalWaypoints;
+
+          return {
+            ...liveSynced,
+            missionId: session.missionCode,
+            missionCode: session.missionCode,
+            endBatteryPercent: Math.round(session.batteryPercent),
+            reviewDecision: preserveSignedReview ? rev!.reviewDecision : liveSynced.reviewDecision,
+            rubricScores: preserveSignedReview ? rev!.rubricScores : liveSynced.rubricScores,
+            overallScore: preserveSignedReview ? rev!.overallScore : liveSynced.overallScore,
+            qualityGrade: preserveSignedReview ? rev!.qualityGrade : liveSynced.qualityGrade,
+            reviewerName: preserveSignedReview ? rev!.reviewerName : liveSynced.reviewerName,
+            reviewerRole: preserveSignedReview ? rev!.reviewerRole : liveSynced.reviewerRole,
+            reviewedAt: preserveSignedReview ? rev!.reviewedAt : liveSynced.reviewedAt,
+            reviewSummaryNote: preserveSignedReview
+              ? rev!.reviewSummaryNote
+              : liveSynced.reviewSummaryNote,
+            correctiveActionPlan: preserveSignedReview
+              ? rev!.correctiveActionPlan
+              : liveSynced.correctiveActionPlan,
+            fieldNotesSummary: mappedNotes,
+          };
+        });
+
+        saveStoredMissionReviews(mergedFromLive);
+        return mergedFromLive;
       }
 
-      saveStoredMissionReviews(merged);
-      return merged;
+      const fallback = deduplicateMissionReviews(storedReviews).map((rev) => {
+        const normalizedCode = rev.missionCode.startsWith('MSN-DALAT-')
+          ? rev.missionId
+          : rev.missionCode;
+        return {
+          ...rev,
+          missionCode: normalizedCode,
+          fieldNotesSummary: matchNotesForMission(normalizedCode, rev.missionId),
+        };
+      });
+
+      saveStoredMissionReviews(fallback);
+      return fallback;
     } catch {
       return storedReviews;
     }
@@ -2131,7 +2719,7 @@ export const missionReviewExportApi = {
           headers: {
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
-          signal: AbortSignal.timeout(2500),
+          signal: AbortSignal.timeout(1500),
         });
         if (response.ok) {
           const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -2265,6 +2853,137 @@ export const missionReviewExportApi = {
       exportedBy: 'Nguyễn Trường An (Dev 4)',
       exportedAt: new Date().toISOString(),
       executionSource,
+    };
+
+    const updatedHistory = appendExportHistoryItem(historyItem);
+    return { historyItem, updatedHistory };
+  },
+
+  /**
+   * Xuất nhanh ngay lập tức file Excel (.xls) cho 1 chuyến bay vừa hoàn tất từ dữ liệu
+   * đã có sẵn trong Redux/bộ nhớ (không gọi lại API mạng lúc người dùng bấm nút).
+   */
+  exportCompletedFlightInstant(
+    session: UavFlightSession,
+    notes: MissionNote[],
+    liveSensors: RealtimeSensorNode[],
+    cachedReviews: MissionReviewRecord[],
+    cachedPreviewRows: NormalizedExportRow[],
+    selectedColumnKeys: string[],
+    freshZoneSensors: NormalizedExportRow[] = []
+  ): {
+    historyItem: ExportExecutionHistoryItem;
+    updatedHistory: ExportExecutionHistoryItem[];
+  } {
+    const matchedCached = cachedReviews.find(
+      (r) =>
+        r.missionCode === session.missionCode ||
+        r.missionId === session.missionCode ||
+        r.uavId.toUpperCase() === session.uavId.toUpperCase()
+    );
+    const collectedFromFresh = freshZoneSensors.filter(
+      (r) => r.rawValues?.hasData === 1
+    ).length;
+    const liveReview = buildPendingReviewFromSession(session, collectedFromFresh);
+    const mappedNotes = notes
+      .filter(
+        (n) =>
+          n.missionCode === session.missionCode ||
+          n.missionCode === String(session.missionId) ||
+          String(n.missionId) === String(session.missionId)
+      )
+      .map(mapLiveNoteToFieldNote);
+
+    const preserveSigned =
+      Boolean(matchedCached) &&
+      matchedCached!.reviewedAt !== null &&
+      session.missionName === matchedCached!.missionTitle &&
+      session.totalWaypoints === matchedCached!.totalWaypoints;
+
+    const review: MissionReviewRecord = preserveSigned
+      ? { ...matchedCached!, fieldNotesSummary: mappedNotes }
+      : { ...liveReview, fieldNotesSummary: mappedNotes };
+
+    const { zoneTag } = mapSensorZoneDisplay(session.zoneId);
+    const cachedZoneSensors = cachedPreviewRows.filter(
+      (r) =>
+        r.datasetType === 'SENSOR_TELEMETRY' &&
+        (String(r.rawValues?.zoneTag ?? '') === zoneTag ||
+          Number(r.rawValues?.zoneId ?? -1) === session.zoneId)
+    );
+    const liveZoneSensors = buildSensorRowsFromNodes(
+      liveSensors.filter((s) => s.zoneId === session.zoneId)
+    );
+
+    const singleFlightSensorRows =
+      freshZoneSensors.length > 0
+        ? freshZoneSensors
+        : selectNewestZoneSensorRows([
+            liveZoneSensors,
+            cachedZoneSensors,
+          ]);
+
+    const flightRows = buildMissionFlightNoteRows([review]);
+    const rowsToExport =
+      flightRows.length > 0
+        ? flightRows
+        : singleFlightSensorRows;
+
+    const config: ExcelExportFilterConfig = {
+      datasetType: 'MISSION_FLIGHT_NOTES',
+      fileFormat: 'XLSX',
+      timeRange: 'ALL',
+      zoneFilter: 'ALL',
+      missionIdFilter: review.missionId,
+      alertSeverityFilter: 'ALL',
+      searchKeyword: '',
+      includeSummaryHeader: true,
+      includeTelemetrySnapshot: true,
+      selectedColumnKeys,
+      customFileNamePrefix: `BaoCao_ChuyenBay_${session.uavId}`,
+    };
+
+    const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const safePrefix = config.customFileNamePrefix.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const meta = EXPORT_DATASET_CATALOG.MISSION_FLIGHT_NOTES;
+    const { xmlContent, sheetCount } = generateMultiSheetExcelXml(
+      config,
+      rowsToExport,
+      [review],
+      singleFlightSensorRows
+    );
+    const blob = new Blob([xmlContent], {
+      type: 'application/vnd.ms-excel;charset=utf-8',
+    });
+
+    const fileName = `${safePrefix}_${meta.sheetName}_${dateStamp}.xls`;
+    const fileSizeKb = Number(Math.max(1.2, blob.size / 1024).toFixed(1));
+
+    if (typeof window !== 'undefined') {
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = downloadUrl;
+      anchor.download = fileName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 2500);
+    }
+
+    const historyItem: ExportExecutionHistoryItem = {
+      id: `EXP-${Date.now().toString().slice(-6)}`,
+      fileName,
+      datasetType: 'MISSION_FLIGHT_NOTES',
+      datasetLabel: meta.shortLabel,
+      fileFormat: 'XLSX',
+      rowCount: rowsToExport.length,
+      sheetCount,
+      fileSizeKb,
+      zoneFilter: 'ALL',
+      timeRange: 'ALL',
+      exportedBy: 'Kỹ thuật viên trực trạm',
+      exportedAt: new Date().toISOString(),
+      executionSource: 'HYBRID_CLIENT_ENGINE',
     };
 
     const updatedHistory = appendExportHistoryItem(historyItem);

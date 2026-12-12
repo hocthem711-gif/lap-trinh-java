@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   CheckCircle2,
@@ -7,14 +7,12 @@ import {
   FileSpreadsheet,
   FileText,
   Printer,
-  RotateCcw,
   XCircle,
 } from 'lucide-react';
 import type { AppDispatch, RootState } from '../store';
 import {
   clearStatusBanner,
   initializeMissionReviewExportData,
-  resetMissionReviewDemoData,
   selectActiveMissionReview,
   selectFilteredExportRows,
   selectFilteredMissionReviews,
@@ -35,10 +33,6 @@ import {
   type MissionReviewRecord,
   type MissionReviewRubricScores,
 } from '../types/missionReviewExport';
-import {
-  calculateOverallMissionScore,
-  determineQualityGrade,
-} from '../services/missionReviewExportService';
 import './ExcelExportMissionReview.css';
 
 // ==================== FORM KÝ DUYỆT GỌN GÀNG ====================
@@ -60,64 +54,15 @@ const SimpleSignOffCard: React.FC<SimpleSignOffProps> = ({
   onSubmit,
   onExportMission,
 }) => {
-  const [rubric, setRubric] = useState<MissionReviewRubricScores>({
-    ...mission.rubricScores,
-  });
   const [summaryNote, setSummaryNote] = useState(mission.reviewSummaryNote);
-
-  const liveScore = useMemo(
-    () => calculateOverallMissionScore(rubric, mission.errorWaypoints),
-    [rubric, mission.errorWaypoints],
-  );
-  const liveGrade = useMemo(() => determineQualityGrade(liveScore), [liveScore]);
-
-  const sliders: { key: keyof MissionReviewRubricScores; label: string }[] = [
-    { key: 'flightPathAccuracy', label: 'Độ chính xác đường bay' },
-    { key: 'sensorDataCompleteness', label: 'Dữ liệu thu thập đầy đủ' },
-    { key: 'safetyCompliance', label: 'An toàn bay & mức Pin' },
-  ];
 
   return (
     <div className="mr-clean-card mr-signoff-box">
       <div className="mr-card-head">
         <div>
           <h3>Đánh giá &amp; Ký duyệt Kết quả</h3>
-          <p>Chấm điểm nhanh và xác nhận nghiệm thu chuyến bay</p>
+          <p>Nhận xét và xác nhận nghiệm thu chuyến bay</p>
         </div>
-        <div className={`mr-score-pill grade-${liveGrade.toLowerCase()}`}>
-          <strong>{liveScore}/100</strong>
-          <span>Hạng {liveGrade}</span>
-        </div>
-      </div>
-
-      <div className="mr-sliders-list">
-        {sliders.map((s) => (
-          <div className="mr-slider-item" key={s.key}>
-            <div className="mr-slider-label">
-              <span>{s.label}</span>
-              <strong>{rubric[s.key]}/100</strong>
-            </div>
-            <input
-              type="range"
-              min={20}
-              max={100}
-              value={rubric[s.key]}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setRubric((prev) => ({
-                  ...prev,
-                  [s.key]: v,
-                  ...(s.key === 'safetyCompliance'
-                    ? { batteryEfficiencyRating: v }
-                    : {}),
-                  ...(s.key === 'sensorDataCompleteness'
-                    ? { commLinkStability: v }
-                    : {}),
-                }));
-              }}
-            />
-          </div>
-        ))}
       </div>
 
       <div className="mr-field">
@@ -137,7 +82,7 @@ const SimpleSignOffCard: React.FC<SimpleSignOffProps> = ({
             type="button"
             className="mr-btn btn-approve"
             disabled={submitting}
-            onClick={() => onSubmit('APPROVED', rubric, summaryNote)}
+            onClick={() => onSubmit('APPROVED', mission.rubricScores, summaryNote)}
           >
             <CheckCircle2 size={16} />
             <span>Duyệt Đạt chuẩn</span>
@@ -147,7 +92,7 @@ const SimpleSignOffCard: React.FC<SimpleSignOffProps> = ({
             type="button"
             className="mr-btn btn-reflight"
             disabled={submitting}
-            onClick={() => onSubmit('NEEDS_REFLIGHT', rubric, summaryNote)}
+            onClick={() => onSubmit('NEEDS_REFLIGHT', mission.rubricScores, summaryNote)}
           >
             <XCircle size={16} />
             <span>Yêu cầu Bay lại</span>
@@ -176,13 +121,13 @@ const SIMPLE_DATASETS: {
 }[] = [
   {
     id: 'FULL_WORKBOOK',
-    title: 'Tổng hợp Tất cả (5 Sheet)',
-    desc: 'Gồm đủ Cảm biến, Cảnh báo, Đồng bộ UAV & Chuyến bay trong 1 file',
+    title: 'Tổng hợp Tất cả (4 Sheet)',
+    desc: 'Ưu tiên Sheet 1 gồm 4 gói tin cảm biến/khu vực (5 chỉ số), kèm Chuyến bay, Cảnh báo & Đồng bộ UAV',
   },
   {
     id: 'SENSOR_TELEMETRY',
-    title: 'Dữ liệu Cảm biến',
-    desc: 'Nhiệt độ, độ ẩm không khí, độ ẩm đất và ánh sáng các khu',
+    title: 'Gói tin Cảm biến (5 chỉ số)',
+    desc: 'Gói tin 5 chỉ số mới nhất: Nhiệt độ, Độ ẩm KK, Độ ẩm đất, Ánh sáng và Độ pH',
   },
   {
     id: 'ALERT_REPORT',
@@ -287,15 +232,6 @@ const ExcelExportMissionReview: React.FC = () => {
             <Download size={16} />
             <span>{exporting ? 'Đang tải...' : 'Tải nhanh Excel Tổng hợp (.xls)'}</span>
           </button>
-
-          <button
-            type="button"
-            className="mr-btn btn-outline"
-            onClick={() => dispatch(resetMissionReviewDemoData())}
-          >
-            <RotateCcw size={15} />
-            <span>Khôi phục mẫu</span>
-          </button>
         </div>
       </div>
 
@@ -309,17 +245,19 @@ const ExcelExportMissionReview: React.FC = () => {
         </div>
       )}
 
-      {/* BANNER THÔNG BÁO CHUYẾN BAY ĐÃ HOÀN THÀNH SẴN SÀNG TẢI DỮ LIỆU */}
-      {activeMission && activeMission.operationalState === 'COMPLETED' && (
+      {/* BANNER THÔNG BÁO KHI MÁY BAY CHUYỂN SANG BAY VỀ (RETURNING) HOẶC HOÀN THÀNH SẴN SÀNG TẢI EXCEL */}
+      {activeMission &&
+        (activeMission.operationalState === 'RETURNING' ||
+          activeMission.operationalState === 'COMPLETED') && (
         <div className="mr-completed-alert-banner">
           <div>
             <strong>
-              ✓ Chuyến bay của {activeMission.uavId} (&ldquo;{activeMission.missionTitle}&rdquo;) đã
-              bay xong {activeMission.completedWaypoints}/{activeMission.totalWaypoints} điểm!
+              {activeMission.operationalState === 'RETURNING'
+                ? `✈ ${activeMission.uavId} đang chuyển sang bay về trạm — Đã tổng hợp xong dữ liệu ${activeMission.completedWaypoints}/${activeMission.totalWaypoints} điểm bay!`
+                : `✓ Chuyến bay của ${activeMission.uavId} (“${activeMission.missionTitle}”) đã bay xong ${activeMission.completedWaypoints}/${activeMission.totalWaypoints} điểm!`}
             </strong>
             <p>
-              Pin cuối chuyến: {activeMission.endBatteryPercent}% • Toàn bộ tọa độ các điểm đã đi
-              qua và ghi chú đã sẵn sàng để tải về máy.
+              Pin hiện tại: {activeMission.endBatteryPercent}% • Toàn bộ gói tin cảm biến (ghi nhận đầy đủ năm-tháng-ngày giờ:phút:giây) và lộ trình Waypoints đã sẵn sàng tải về máy.
             </p>
           </div>
 
@@ -339,7 +277,7 @@ const ExcelExportMissionReview: React.FC = () => {
             }
           >
             <Download size={16} />
-            <span>Tải ngay Bảng Dữ liệu của {activeMission.uavId} (.xls)</span>
+            <span>Tải ngay Excel Tổng hợp của {activeMission.uavId} (.xls)</span>
           </button>
         </div>
       )}
@@ -380,7 +318,6 @@ const ExcelExportMissionReview: React.FC = () => {
                     <span>
                       Điểm bay: {rev.completedWaypoints}/{rev.totalWaypoints}
                     </span>
-                    <strong>{rev.overallScore}/100 đ</strong>
                   </div>
                 </button>
               );

@@ -1,0 +1,27 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:smartfarmtestdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;NON_KEYWORDS=VALUE
+    driverClassName: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: create-drop
+  mail:
+    host: localhost
+    port: 1025
+
+app:
+  jwt:
+    secret: 404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970
+    expiration-milliseconds: 86400000
+  device:
+    api-key: SF-IOT-GATEWAY-KEY-2026
+  alert:
+    cooldown-seconds: 0
+  monitor:
+    check-interval-ms: 3600000
+    initial-delay-ms: 3600000
+  mail:
+    enabled: false

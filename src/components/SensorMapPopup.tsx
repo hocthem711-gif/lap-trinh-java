@@ -11,11 +11,12 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import {
-  MapContainer, TileLayer, Marker, Popup, useMap,
+  MapContainer, Marker, Popup, useMap,
 } from 'react-leaflet';
+import SmartMapTileLayers from './SmartMapTileLayers';
 import L from 'leaflet';
 import {
-  Thermometer, Droplets, Sun, Wind, Zap,
+  Thermometer, Droplets, Sun, FlaskConical, Zap,
   BatteryMedium, Signal, X, Wifi, WifiOff, AlertTriangle, LocateFixed,
 } from 'lucide-react';
 import type { RootState, AppDispatch } from '../store';
@@ -25,9 +26,9 @@ import {
   selectSensorForPopup,
   selectSelectedSensor,
 } from '../store/slices/sensorRealtimeSlice';
-import { fetchBackendOrSimulateTick } from '../services/realtimeStream';
-import { READING_LABELS } from '../types/realtime';
-import type { RealtimeSensorNode, RealtimeStatus } from '../types/realtime';
+import { fetchBackendOrSimulateTick, isDaylightMonitoringHour } from '../services/realtimeStream';
+import { DEFAULT_THRESHOLDS, READING_LABELS } from '../types/realtime';
+import type { RealtimeSensorNode, RealtimeStatus, SensorReading } from '../types/realtime';
 import { SENSOR_TYPE_LABELS } from '../types';
 import 'leaflet/dist/leaflet.css';
 import './SensorMapPopup.css';
@@ -106,8 +107,30 @@ function SensorPopupContent({ sensor }: { sensor: RealtimeSensorNode }) {
     airHumidity: Droplets,
     soilMoisture: Droplets,
     light: Sun,
-    co2: Wind,
-    ph: Zap,
+    ph: FlaskConical,
+  };
+
+  const hasCollected = sensor.hasCollectedData ?? Boolean(sensor.lastUpdated);
+
+  const getMetricAlertLevel = (
+    key: keyof SensorReading,
+    value: number,
+  ): 'NORMAL' | 'WARNING' | 'CRITICAL' | 'UNINSTALLED' => {
+    if (!hasCollected) return 'UNINSTALLED';
+    if (key === 'ph' && value <= 0) {
+      return 'UNINSTALLED';
+    }
+    if (sensor.status === 'OFFLINE') return 'NORMAL';
+    const th = DEFAULT_THRESHOLDS[key];
+    if (!th) return 'NORMAL';
+    const checkMin = key !== 'light' || isDaylightMonitoringHour();
+    if ((checkMin && value < th.min * 0.8) || value > th.max * 1.2) {
+      return 'CRITICAL';
+    }
+    if ((checkMin && value < th.min) || value > th.max) {
+      return 'WARNING';
+    }
+    return 'NORMAL';
   };
 
   return (
@@ -134,22 +157,38 @@ function SensorPopupContent({ sensor }: { sensor: RealtimeSensorNode }) {
 
       {/* Readings Grid */}
       <div className="popup-readings-grid">
-        {(Object.keys(sensor.readings) as (keyof typeof sensor.readings)[]).map(key => {
+        {(Object.keys(sensor.readings) as (keyof typeof sensor.readings)[])
+          .map(key => {
           const info = READING_LABELS[key];
           const ReadingIcon = readingIcons[key] || Zap;
           const value = sensor.readings[key];
+          const level = getMetricAlertLevel(key, value);
+          const itemClass =
+            level === 'CRITICAL'
+              ? 'popup-reading-item reading-critical'
+              : level === 'WARNING'
+                ? 'popup-reading-item reading-warning'
+                : 'popup-reading-item';
 
           return (
-            <div key={key} className="popup-reading-item">
+            <div key={key} className={itemClass}>
               <div className="popup-reading-icon">
                 <ReadingIcon size={13} />
               </div>
               <div className="popup-reading-data">
                 <span className="popup-reading-value">
-                  {typeof value === 'number' ? (key === 'light' || key === 'co2' ? Math.round(value) : value.toFixed(1)) : value}
-                  <small>{info.unit}</small>
+                  {level === 'UNINSTALLED'
+                    ? '—'
+                    : typeof value === 'number'
+                      ? (key === 'light' ? Math.round(value) : key === 'ph' ? value.toFixed(2) : value.toFixed(1))
+                      : value}
+                  {level !== 'UNINSTALLED' && <small>{info.unit}</small>}
                 </span>
-                <span className="popup-reading-label">{info.label}</span>
+                <span className="popup-reading-label">
+                  {info.label}
+                  {level === 'CRITICAL' && ' • Nguy cấp'}
+                  {level === 'WARNING' && ' • Bất thường'}
+                </span>
               </div>
             </div>
           );
@@ -282,10 +321,7 @@ function SensorMapPopup() {
         scrollWheelZoom={true}
         zoomControl={true}
       >
-        <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-        />
+        <SmartMapTileLayers />
 
         <FlyToSensor sensor={selectedSensor} />
 

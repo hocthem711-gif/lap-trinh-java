@@ -1,6 +1,7 @@
 package com.smartfarm.backend.controller;
 
 import com.smartfarm.backend.common.ApiResponse;
+import com.smartfarm.backend.dto.request.ZoneGeofenceRequest;
 import com.smartfarm.backend.dto.request.ZoneRequest;
 import com.smartfarm.backend.dto.response.ZoneResponse;
 import com.smartfarm.backend.service.ZoneService;
@@ -57,6 +58,15 @@ public class ZoneController {
     public ResponseEntity<ApiResponse<ZoneResponse>> updateZone(@PathVariable Long id, @Valid @RequestBody ZoneRequest request) {
         ZoneResponse response = zoneService.updateZone(id, request);
         return ResponseEntity.ok(ApiResponse.success("Cập nhật vùng canh tác thành công!", response));
+    }
+
+    @RequestMapping(value = "/{id}/geofence", method = {RequestMethod.PUT, RequestMethod.PATCH})
+    @Operation(summary = "Cập nhật khung vùng bay an toàn (Geofence) của Zone", description = "Đồng bộ tọa độ mở rộng/thu nhỏ vùng bay giữa các tài khoản Quản trị viên và Kỹ thuật viên")
+    public ResponseEntity<ApiResponse<ZoneResponse>> updateZoneGeofence(
+            @PathVariable Long id,
+            @Valid @RequestBody ZoneGeofenceRequest request) {
+        ZoneResponse response = zoneService.updateZoneGeofence(id, request);
+        return ResponseEntity.ok(ApiResponse.success("Đã cập nhật khung vùng bay thành công!", response));
     }
 
     @DeleteMapping("/{id}")

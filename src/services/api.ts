@@ -44,32 +44,7 @@ export async function apiRequest<T>(
   return result as ApiResponse<T>;
 }
 
-// ==================== DỮ LIỆU MOCK CHUẨN (8 UAV, 5 GATEWAY, 10 SENSOR) ====================
-
-const MOCK_FARMS: Farm[] = [
-  {
-    id: 1,
-    name: 'Trang Trại Công Nghệ Cao Đà Lạt',
-    location: 'Phường 7, TP. Đà Lạt, Lâm Đồng',
-    areaSquareMeters: 50000,
-    ownerId: 2,
-    ownerName: 'Chủ Trang Trại Nguyễn Văn A',
-    totalZones: 3,
-    createdAt: '2026-09-01T00:00:00Z',
-    updatedAt: '2026-09-01T00:00:00Z',
-  },
-  {
-    id: 2,
-    name: 'Trang Trại Nông Nghiệp Thông Minh Khu Đông',
-    location: 'Khu Công Nghệ Cao, TP. Thủ Đức',
-    areaSquareMeters: 35000,
-    ownerId: 2,
-    ownerName: 'Chủ Trang Trại Nguyễn Văn A',
-    totalZones: 2,
-    createdAt: '2026-09-05T00:00:00Z',
-    updatedAt: '2026-09-05T00:00:00Z',
-  },
-];
+// ==================== DỮ LIỆU MẶC ĐỊNH KHI KHỞI TẠO ADAPTER ====================
 
 const MOCK_ZONES: Zone[] = [
   {
@@ -126,33 +101,33 @@ const MOCK_ZONES: Zone[] = [
 
 const MOCK_UAVS: UAV[] = [
   {
-    id: 'UAV-001',
-    name: 'UAV Trinh sát 01',
+    id: 'UAV-ALPHA-01',
+    name: 'UAV Thu Thập Alpha 01',
     model: 'DJI Matrice 300 RTK',
-    battery: 84,
+    battery: 100,
     signal: 96,
     status: 'ACTIVE',
-    location: 'Khu A - Nhà Kính Cà Chua',
+    location: 'Khu Vực 1 - Đà Lạt (Lâm Đồng)',
     lastSeen: new Date(Date.now() - 30000).toISOString(),
   },
   {
-    id: 'UAV-002',
-    name: 'UAV Giám sát 02',
-    model: 'DJI Matrice 30T',
-    battery: 26,
+    id: 'UAV-BETA-02',
+    name: 'UAV Thu Thập Beta 02',
+    model: 'DJI Agras T30',
+    battery: 96,
     signal: 82,
     status: 'ACTIVE',
-    location: 'Khu B - Cánh Đồng Lúa',
+    location: 'Khu Vực 2 - Long Khánh (Đồng Nai)',
     lastSeen: new Date(Date.now() - 60000).toISOString(),
   },
   {
-    id: 'UAV-003',
-    name: 'UAV Tuần tra 03',
-    model: 'Autel EVO II Dual 640T',
-    battery: 58,
-    signal: 46,
-    status: 'MAINTENANCE',
-    location: 'Khu C - Vườn Cây Ăn Quả',
+    id: 'UAV-GAMMA-03',
+    name: 'UAV Thu Thập Gamma 03',
+    model: 'DJI Mavic 3 Multispectral',
+    battery: 98,
+    signal: 88,
+    status: 'ACTIVE',
+    location: 'Khu Vực 3 - Mộc Châu (Sơn La)',
     lastSeen: new Date(Date.now() - 120000).toISOString(),
   },
 ];
@@ -210,26 +185,26 @@ const MOCK_SENSORS: SensorNode[] = [
   { id: 2, sensorCode: 'HUMI-001', sensorType: 'HUMIDITY', status: 'ACTIVE', installedAt: '2026-09-15T08:30:00Z', zoneId: 1, zoneName: 'Khu Vực A - Dâu Tây Thủy Canh' },
   { id: 3, sensorCode: 'SOIL-001', sensorType: 'SOIL_MOISTURE', status: 'ACTIVE', installedAt: '2026-09-16T09:00:00Z', zoneId: 2, zoneName: 'Khu Vực B - Rau Xà Lách Thủy Canh' },
   { id: 4, sensorCode: 'LIGHT-001', sensorType: 'LIGHT', status: 'INACTIVE', installedAt: '2026-09-17T10:00:00Z', zoneId: 2, zoneName: 'Khu Vực B - Rau Xà Lách Thủy Canh' },
-  { id: 5, sensorCode: 'CO2-001', sensorType: 'CO2', status: 'ACTIVE', installedAt: '2026-09-18T11:00:00Z', zoneId: 3, zoneName: 'Khu Vực C - Cà Chua Bi Nhà Kính' },
+  { id: 5, sensorCode: 'PH-001', sensorType: 'PH', status: 'ACTIVE', installedAt: '2026-09-18T11:00:00Z', zoneId: 3, zoneName: 'Khu Vực C - Cà Chua Bi Nhà Kính' },
   { id: 6, sensorCode: 'TEMP-002', sensorType: 'TEMPERATURE', status: 'ERROR', installedAt: '2026-09-20T07:00:00Z', zoneId: 3, zoneName: 'Khu Vực C - Cà Chua Bi Nhà Kính' },
   { id: 7, sensorCode: 'HUMI-002', sensorType: 'HUMIDITY', status: 'ACTIVE', installedAt: '2026-09-20T07:30:00Z', zoneId: 1, zoneName: 'Khu Vực A - Dâu Tây Thủy Canh' },
   { id: 8, sensorCode: 'SOIL-002', sensorType: 'SOIL_MOISTURE', status: 'MAINTENANCE', installedAt: '2026-09-22T14:00:00Z', zoneId: 4, zoneName: 'Khu Vực D - Cây Ăn Quả Công Nghệ Cao' },
   { id: 9, sensorCode: 'TEMP-003', sensorType: 'TEMPERATURE', status: 'ACTIVE', installedAt: '2026-09-25T06:00:00Z', zoneId: 4, zoneName: 'Khu Vực D - Cây Ăn Quả Công Nghệ Cao' },
-  { id: 10, sensorCode: 'CO2-002', sensorType: 'CO2', status: 'ACTIVE', installedAt: '2026-09-26T09:00:00Z', zoneId: 5, zoneName: 'Khu Vực E - Vườn Ươm Thí Nghiệm IoT' },
+  { id: 10, sensorCode: 'PH-002', sensorType: 'PH', status: 'ACTIVE', installedAt: '2026-09-26T09:00:00Z', zoneId: 5, zoneName: 'Khu Vực E - Vườn Ươm Thí Nghiệm IoT' },
 ];
 
 // ==================== Farm API (Backend Real + Fallback) ====================
 export const farmApi = {
   getAll: async (): Promise<Farm[]> => {
     try {
-      const result = await apiRequest<Farm[]>('/farms');
-      if (Array.isArray(result.data) && result.data.length > 0) {
+      const result = await apiRequest<Farm[]>('/farms/all');
+      if (Array.isArray(result.data)) {
         return result.data;
       }
     } catch {
-      // Fallback khi Backend offline hoặc chưa đăng nhập JWT
+      // Backend không phản hồi hoặc chưa đăng nhập JWT
     }
-    return [...MOCK_FARMS];
+    return [];
   },
 
   getById: async (id: number): Promise<Farm | undefined> => {
@@ -237,36 +212,36 @@ export const farmApi = {
       const result = await apiRequest<Farm>(`/farms/${id}`);
       if (result.data) return result.data;
     } catch {
-      // Fallback
+      // Ignore
     }
-    return MOCK_FARMS.find(f => f.id === id);
+    return undefined;
   },
 };
 
-// ==================== Zone API (Backend Real + Fallback) ====================
+// ==================== Zone API (Backend Real) ====================
 export const zoneApi = {
   getAll: async (): Promise<Zone[]> => {
     try {
       const result = await apiRequest<Zone[]>('/zones');
-      if (Array.isArray(result.data) && result.data.length > 0) {
+      if (Array.isArray(result.data)) {
         return result.data;
       }
     } catch {
-      // Fallback
+      // Backend không phản hồi
     }
-    return [...MOCK_ZONES];
+    return [];
   },
 
   getByFarmId: async (farmId: number): Promise<Zone[]> => {
     try {
       const result = await apiRequest<Zone[]>(`/zones/farm/${farmId}`);
-      if (Array.isArray(result.data) && result.data.length > 0) {
+      if (Array.isArray(result.data)) {
         return result.data;
       }
     } catch {
-      // Fallback
+      // Backend không phản hồi
     }
-    return MOCK_ZONES.filter(z => z.farmId === farmId);
+    return [];
   },
 
   getById: async (id: number): Promise<Zone | undefined> => {
@@ -274,22 +249,15 @@ export const zoneApi = {
       const result = await apiRequest<Zone>(`/zones/${id}`);
       if (result.data) return result.data;
     } catch {
-      // Fallback
+      // Ignore
     }
-    return MOCK_ZONES.find(z => z.id === id);
+    return undefined;
   },
 };
 
 // ==================== UAV API (Hybrid + Mock Fallback + Backend Adapter) ====================
 let nextUavSeq = MOCK_UAVS.length + 1;
 const DELETED_UAV_CODES_KEY = 'smartfarm_deleted_uav_codes';
-const INTERNAL_TEST_UAV_CODES = new Set(['UAV-ALPHA-01', 'UAV-004']);
-
-const DEFAULT_FLEET_COORDS: Record<string, { lat: number; lng: number }> = {
-  'UAV-001': { lat: 11.9396, lng: 108.4662 },
-  'UAV-002': { lat: 11.9378, lng: 108.4668 },
-  'UAV-003': { lat: 11.9364, lng: 108.4659 },
-};
 
 function getDeletedUavCodes(): Set<string> {
   try {
@@ -373,56 +341,16 @@ function normalizeUav(raw: BackendUavRaw, fallback?: Partial<UAV>): UAV {
 
 export const uavApi = {
   getAll: async (): Promise<UAV[]> => {
-    const deletedCodes = getDeletedUavCodes();
     try {
       const result = await apiRequest<BackendUavRaw[]>('/uavs');
       if (Array.isArray(result.data)) {
-        const existingByCode = new Map<string, BackendUavRaw>();
-        for (const item of result.data) {
-          const code = item.code || String(item.id ?? '');
-          if (code) existingByCode.set(code, item);
-        }
-
-        // Đồng bộ đủ 3 UAV tiêu chuẩn (UAV-001 -> UAV-003) vào Backend tương ứng 3 Zone A, B, C
-        for (const seed of MOCK_UAVS) {
-          if (!existingByCode.has(seed.id) && !deletedCodes.has(seed.id)) {
-            const coords = DEFAULT_FLEET_COORDS[seed.id] ?? { lat: 11.9404, lng: 108.4583 };
-            try {
-              const created = await apiRequest<BackendUavRaw>('/uavs', {
-                method: 'POST',
-                body: JSON.stringify({
-                  code: seed.id,
-                  name: seed.name,
-                  model: seed.model,
-                  status: seed.status,
-                  batteryLevel: seed.battery,
-                  isConnected: seed.status !== 'OFFLINE',
-                  latitude: coords.lat,
-                  longitude: coords.lng,
-                }),
-              });
-              if (created.data) {
-                existingByCode.set(seed.id, created.data);
-              }
-            } catch {
-              existingByCode.set(seed.id, {
-                code: seed.id,
-                name: seed.name,
-                model: seed.model,
-                status: seed.status,
-                batteryLevel: seed.battery,
-                isConnected: seed.status !== 'OFFLINE',
-              });
+        const fleet = result.data
+          .map((item) => {
+            if (item.isConnected === false && (!item.status || item.status === 'IDLE')) {
+              return normalizeUav({ ...item, status: 'OFFLINE', signal: 0 });
             }
-          }
-        }
-
-        const fleet = [...existingByCode.values()]
-          .filter((item) => {
-            const code = item.code || String(item.id ?? '');
-            return !INTERNAL_TEST_UAV_CODES.has(code) && !deletedCodes.has(code);
+            return normalizeUav(item);
           })
-          .map((item) => normalizeUav(item))
           .sort((a, b) => a.id.localeCompare(b.id));
 
         for (const u of fleet) {
@@ -431,19 +359,17 @@ export const uavApi = {
             nextUavSeq = Math.max(nextUavSeq, Number(match[1]) + 1);
           }
         }
-
-        if (fleet.length > 0 || deletedCodes.size >= MOCK_UAVS.length) {
-          return fleet;
-        }
+        return fleet;
       }
     } catch {
-      // Backend chưa bật hoặc lỗi kết nối -> dùng danh sách đội bay chuẩn
+      // Backend chưa kết nối
     }
-    return MOCK_UAVS.filter((u) => !deletedCodes.has(u.id));
+    return [];
   },
 
   getById: async (id: string): Promise<UAV | undefined> => {
-    return MOCK_UAVS.find(u => u.id === id);
+    const list = await uavApi.getAll();
+    return list.find(u => u.id === id);
   },
 
   create: async (data: Omit<UAV, 'id' | 'lastSeen'>): Promise<UAV> => {
@@ -549,17 +475,18 @@ export const gatewayApi = {
   getAll: async (): Promise<Gateway[]> => {
     try {
       const result = await apiRequest<BackendGatewayRaw[]>('/gateways');
-      if (Array.isArray(result.data) && result.data.length > 0) {
+      if (Array.isArray(result.data)) {
         return result.data.map(item => normalizeGateway(item));
       }
     } catch {
-      // Backend chưa bật hoặc lỗi kết nối -> dùng Mock chuẩn
+      // Backend chưa kết nối
     }
-    return [...MOCK_GATEWAYS];
+    return [];
   },
 
   getById: async (id: string): Promise<Gateway | undefined> => {
-    return MOCK_GATEWAYS.find(g => g.id === id);
+    const list = await gatewayApi.getAll();
+    return list.find(g => g.id === id);
   },
 
   create: async (data: Omit<Gateway, 'id' | 'lastPing'>): Promise<Gateway> => {
@@ -624,13 +551,13 @@ export const sensorApi = {
   getAll: async (): Promise<SensorNode[]> => {
     try {
       const result = await apiRequest<SensorNode[]>('/sensors');
-      if (Array.isArray(result.data) && result.data.length > 0) {
+      if (Array.isArray(result.data)) {
         return result.data.map(normalizeSensorNode);
       }
     } catch {
-      // Fallback khi Backend chưa chạy
+      // Backend chưa kết nối
     }
-    return [...MOCK_SENSORS];
+    return [];
   },
 
   getByZoneId: async (zoneId: number): Promise<SensorNode[]> => {
@@ -640,9 +567,9 @@ export const sensorApi = {
         return result.data.map(normalizeSensorNode);
       }
     } catch {
-      // Fallback
+      // Backend chưa kết nối
     }
-    return MOCK_SENSORS.filter(s => s.zoneId === zoneId);
+    return [];
   },
 
   /**

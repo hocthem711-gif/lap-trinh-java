@@ -24,4 +24,6 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     Optional<Alert> findFirstBySensorIdAndStatus(Long sensorId, AlertStatus status);
 
     List<Alert> findByStatus(AlertStatus status);
+
+    void deleteBySensorId(Long sensorId);
 }

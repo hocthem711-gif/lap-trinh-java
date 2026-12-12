@@ -25,12 +25,34 @@ public class Mission extends BaseEntity {
     private String name;
 
     @Column(length = 30)
-    private String status = "CREATED"; // CREATED, IN_PROGRESS, FLYING, RETURNING, COMPLETED, CANCELLED
+    private String status = "CREATED"; // CREATED, IN_PROGRESS, FLYING, RETURNING, COMPLETED, ABORTED, CANCELLED
+
+    private Boolean fieldConfirmed = false;
+
+    @Column(length = 50)
+    private String requestedByRole;
+
+    @Column(length = 500)
+    private String abortReason;
+
+    private Integer estimatedFixMinutes;
+
+    private LocalDateTime abortedAt;
+
+    private LocalDateTime dispatchedAt;
+
+    private LocalDateTime fieldAckAt;
+
+    private LocalDateTime dispatchExpiresAt;
+
+    @Column(length = 40)
+    private String expireReason; // NO_ACK_10M, EXECUTION_TIMEOUT_45M
 
     private Integer currentWaypointOrder = 1;
     private Integer completedWaypoints = 0;
     private Integer totalWaypoints = 0;
     private Double progressPercent = 0.0;
+    private LocalDateTime startedAt;
     private LocalDateTime lastTelemetryAt;
 
     @ManyToOne(fetch = FetchType.LAZY)

@@ -54,6 +54,13 @@ public class UavController {
         return ResponseEntity.ok(ApiResponse.success("Bắt tay xác thực UAV thành công", response));
     }
 
+    @PostMapping("/uavs/{code}/station-heartbeat")
+    @Operation(summary = "Ghi nhận trạm trực nông trại đang trực tuyến (operator/operator2/operator3)")
+    public ResponseEntity<ApiResponse<Uav>> stationHeartbeat(@PathVariable String code) {
+        Uav updated = uavService.markStationOnline(code);
+        return ResponseEntity.ok(ApiResponse.success("Đã cập nhật trạng thái trực trạm trực tuyến", updated));
+    }
+
     @PostMapping("/uavs/telemetry")
     @Operation(summary = "Nhận tọa độ viễn trắc UAV và cập nhật tiến độ Mission (LTJ-32)")
     public ResponseEntity<ApiResponse<MissionProgressResponse>> receiveTelemetry(@RequestBody UavTelemetryPayload payload) {

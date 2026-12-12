@@ -8,6 +8,8 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDateTime;
+
 @Entity
 @Table(name = "waypoints", indexes = {
         @Index(name = "idx_waypoint_mission_order", columnList = "mission_id, order_index")
@@ -36,6 +38,8 @@ public class Waypoint extends BaseEntity {
 
     @Column(length = 30)
     private String visitState = "PENDING"; // PENDING, ACTIVE, COMPLETED
+
+    private LocalDateTime reachedAt;
 
     private String label;
 

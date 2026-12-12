@@ -301,7 +301,7 @@ export const EXPORT_DATASET_CATALOG: Record<ExportDatasetType, ExportDatasetMeta
     sheetName: 'DuLieuCamBien_F11',
     apiEndpoint: '/reports/export/sensors',
     description:
-      'Trích xuất dữ liệu 6 chỉ số cảm biến (Nhiệt độ, Độ ẩm KK, Độ ẩm Đất, Ánh sáng, CO₂, pH) theo từng Zone và khung thời gian.',
+      'Trích xuất 5 chỉ số môi trường (Nhiệt độ, Độ ẩm không khí, Độ ẩm đất, Ánh sáng, Độ pH) theo từng trạm cảm biến và chuyến bay UAV.',
     accentColor: '#38bdf8',
     badgeBg: 'rgba(56, 189, 248, 0.15)',
     defaultColumns: [

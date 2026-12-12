@@ -193,6 +193,15 @@ export const deleteAlertById = createAsyncThunk(
   }
 );
 
+export const deleteAllAlerts = createAsyncThunk(
+  'alert/deleteAllAlerts',
+  async (alertIds: number[] | undefined, { getState }) => {
+    const state = getState() as RootState;
+    const targetIds = alertIds ?? state.alert.alerts.map((a) => a.id);
+    return await alertApi.deleteAllAlerts(targetIds);
+  }
+);
+
 export const triggerExtremeTelemetryBurst = createAsyncThunk(
   'alert/triggerExtremeTelemetryBurst',
   async (_, { getState }) => {
@@ -345,6 +354,12 @@ const alertSlice = createSlice({
       .addCase(deleteAlertById.fulfilled, (state, action) => {
         state.alerts = state.alerts.filter((a) => a.id !== action.payload);
         state.lastActionBanner = `Đã xóa bản ghi cảnh báo #${action.payload}.`;
+      })
+      .addCase(deleteAllAlerts.fulfilled, (state, action) => {
+        const deletedSet = new Set(action.payload);
+        state.alerts = state.alerts.filter((a) => !deletedSet.has(a.id));
+        state.selectedAlertId = null;
+        state.lastActionBanner = `Đã xóa tất cả ${action.payload.length} thông báo cảnh báo.`;
       })
       .addCase(triggerExtremeTelemetryBurst.pending, (state) => {
         state.simulatingExtreme = true;
